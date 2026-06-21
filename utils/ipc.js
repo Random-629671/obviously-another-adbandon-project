@@ -5,7 +5,6 @@ const log = require('../utils/logger');
 const config = require('../config.json');
 const tts = require('../services/tts');
 const stt = require('../services/stt');
-const os = require('os');
 const path = require('path');
 const fs = require('fs-extra');
 const { TEMP_PATH } = require('./pythonConfig');
@@ -16,13 +15,13 @@ let isUserSent = false, timeout = null, proactiveTries = 0;
 
 function registerIpcHandlers(mainWindow) {
     proactiveMessageSingal();
+    
     ipcMain.on('send-message', async (event, userMessage) => {
         if (!userMessage || !userMessage.trim()) {
             mainWindow.webContents.send('bot-response', { type: 'bot', message: "I didn't catch that. Could you please repeat?" });
             return;
         }
         log.info(`User: ${userMessage}`);
-
         mainWindow.webContents.send('bot-response', { type: 'bot', message: '...' });
 
         chatbotService.sendMessage(userMessage);
@@ -37,6 +36,9 @@ function registerIpcHandlers(mainWindow) {
     ipcMain.handle('get-config-files', () => fileManager.getConfigFiles());
     ipcMain.handle('get-config-file', (event, filename) => fileManager.readConfigFile(filename));
     ipcMain.handle('save-config-file', (event, { filename, data }) => fileManager.writeConfigFile(filename, data));
+    
+    // Đăng ký IPC lấy config thời gian thực cho Renderer Process
+    ipcMain.handle('get-config', () => fileManager.readConfig());
 
     ipcMain.handle('get-log-content', async () => {
         const logFilePath = log.getLogFilePath();
@@ -49,9 +51,16 @@ function registerIpcHandlers(mainWindow) {
     });
 
     ipcMain.handle('synthesize-speech', async (event, segment) => {
+        const liveConfig = await fileManager.readConfig();
+        // Kiểm tra cấu hình TTS có bật hay không
+        if (liveConfig?.tts?.enabled === false) {
+            log.info("TTS skipped - currently disabled in configuration.");
+            return null;
+        }
+
         if (!segment || segment.message.trim() == '' || !segment.message) {
             log.warn('Text is empty or undefined.');
-            return;
+            return null;
         }
 
         try {
@@ -70,6 +79,13 @@ function registerIpcHandlers(mainWindow) {
     });
 
     ipcMain.handle('transcribe-audio', async (event, audioBuffer) => {
+        const liveConfig = await fileManager.readConfig();
+        // Kiểm tra cấu hình STT có bật hay không
+        if (liveConfig?.stt?.enabled === false) {
+            log.warn("STT skipped - currently disabled in configuration.");
+            return 'STT is currently disabled.';
+        }
+
         await fs.ensureDir(TEMP_PATH);
         const tempFilePath = path.join(TEMP_PATH, `temp_rec_${Date.now()}.webm`);
         try {

@@ -16,6 +16,7 @@
     "electron": "^39.2.0",
     "fs-extra": "^11.3.0",
     "nanoid": "^5.1.5",
+    "nim": "^1.4.0",
     "node-screenshots": "^0.2.1",
     "sharp": "^0.34.3"
   },

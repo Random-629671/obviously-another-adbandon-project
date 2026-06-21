@@ -1,9 +1,9 @@
 const stateManager = require('./stateManager.js');
 const Session = require('./session.js');
-const promptGen = require('../data/prompt/promptGen.js');
 const log = require('../utils/logger.js');
 const functionHandler = require('../externalFunction/functionHandler.js');
 const fileManager = require('../utils/fileMng.js');
+const promptGen = require('../data/prompt/promptGen.js');
 
 let currentSession = null;
 let uiCallback = null;
@@ -25,42 +25,45 @@ async function initializeService() {
     await stateManager.loadInitState();
     const state = stateManager.getState();
 
-    const ins = promptGen.getSystemInstruction(
-        state.persona,
-        state.historyLite,
-        state.interestData,
-        state.notebook,
-        state.functionList,
-        state.example
-    );
+    const provider = state.config.provider || "gemini";
+    log.info(`Initializing generalized service with provider: ${provider}`);
 
-    const provider = state.config.provider;
-    switch (provider) {
-        case "gemini":
-            api = require("./apis/gemini.js");
-            break;
-        // Add more cases for other providers as needed
-        default:
-            log.alert("No provider found");
-            break;
+    try {
+        switch (provider) {
+            case "gemini":
+                const GeminiProvider = require('./apis/gemini.js');
+                api = new GeminiProvider();
+                break;
+            case "openai":
+                const OpenAIProvider = require('./apis/openai.js');
+                api = new OpenAIProvider();
+                break;
+            case "nvidia":
+                const NvidiaProvider = require('./apis/nvidia.js');
+                api = new NvidiaProvider();
+                break;
+            default:
+                log.alert(`Unsupported provider specified: ${provider}`);
+                throw new Error(`Unsupported provider: ${provider}`);
+        }
+
+        // Khởi tạo Provider thống nhất bằng cấu trúc dữ liệu thô
+        await api.init(state.config, state, state.functionList);
+        functionHandler.sendMessageCallback(sendMessage);
+        log.info("Initing done, me go home.");
+    } catch (error) {
+        log.alert("Failed to dynamically initialize api provider", error);
+        throw error;
     }
-
-    await api.init(ins, state.functionList, state.config.apis.ext);
-
-    functionHandler.sendMessageCallback(sendMessage);
-
-    log.info("Initing done, me go home");
 }
 
 async function sendMessage(message, isSystem = false) {
     if (!currentSession) currentSession = new Session();
 
     const role = isSystem ? "system" : "user";
-    let fullMessage = "";
-
     const prompt = [];
+
     if (isSystem) {
-        fullMessage = message.message;
         if (message.method == "inline" && message.datatype == "image") {
             for (const img of message.inline) {
                 prompt.push({ inlineData: { mimeType: "image/jpeg", data: img } });
@@ -72,7 +75,6 @@ async function sendMessage(message, isSystem = false) {
             prompt.push({ text: message.message });
         }
     } else {
-        fullMessage = message;
         prompt.push({ text: message });
         currentSession.addMessage(role, message);
     }
@@ -86,7 +88,9 @@ async function sendMessage(message, isSystem = false) {
 
             if (result.functionCalls) {
                 for (const func of result.functionCalls) {
-                    functionHandler.exec(func.name, func.args);
+                    // Xử lý an toàn: Đồng bộ kiểu dữ liệu args mảng/chuỗi trước khi thực thi
+                    const argVal = Array.isArray(func.args) ? JSON.stringify(func.args) : func.args;
+                    functionHandler.exec(func.name, argVal);
                 }
             }
         }
@@ -94,7 +98,7 @@ async function sendMessage(message, isSystem = false) {
         log.alert("Error sending message through API", error);
         const errorResponse = {
             overallTone: "frustrated",
-            segments: [{ tone: "serious", message: "Xin lỗi, tôi đang gặp sự cố khi kết nối. Vui lòng thử lại." }],
+            segments: [{ tone: "serious", message: "Hệ thống gặp lỗi kết xuất trong thời gian thực." }],
             functionCalls: null
         };
         sendChatMessageToUI(errorResponse.segments);
@@ -132,7 +136,6 @@ async function summarizeAndAnalyze() {
         "lastUpdated": ""
     };
 
-    //get message
     for (const msg of allHistory) {
         if (allHistory.length == 0) {
             messageDate = today;
@@ -177,7 +180,6 @@ async function summarizeAndAnalyze() {
     log.info(`Number of daily segments identified for new summarization: ${Object.keys(dailySegmentsToSummarize).length}`);
     log.info(`Overall new segments detected: ${overallHasNewSegments}`);
 
-    //if no new message
     if (!overallHasNewSegments) {
         if (historyLite.overallSummary !== "No past conversations yet.") {
             log.info("No new history segments to process for daily summaries. Updating overall lastUpdated timestamp only.");
@@ -191,7 +193,6 @@ async function summarizeAndAnalyze() {
         return;
     }
 
-    //daily summary
     for (const date of Object.keys(dailySegmentsToSummarize).sort()) {
         const messagesForThisDay = dailySegmentsToSummarize[date];
         const currentDayText = messagesForThisDay.map(m => `${m.role}: ${m.text}`).join('\n');
@@ -219,7 +220,6 @@ async function summarizeAndAnalyze() {
         }
     }
 
-    //overall summary
     log.info("Consolidating overall summary and interests...");
     const overallSummarizePrompt = promptGen.getOverallSummarizePrompt(
         historyLite,
@@ -229,15 +229,14 @@ async function summarizeAndAnalyze() {
     try {
         const overallAnalysis = await api.overallSummary(overallSummarizePrompt);
         
-        // Update overall fields in historyLite and interestData
         historyLite.overallSummary = overallAnalysis.overallSummary;
         historyLite.overallOpenloop = overallAnalysis.overallOpenloop;
-        historyLite.overallLastUpdated = new Date().toISOString(); // Mark when overall summary was updated
+        historyLite.overallLastUpdated = new Date().toISOString();
 
         interestData.overallInterests = overallAnalysis.overallInterests;
         interestData.overallSentiment = overallAnalysis.overallSentiment;
         interestData.overallImprovementRoom = overallAnalysis.improvementRoom;
-        interestData.overallLastUpdated = new Date().toISOString(); // Mark when overall interests were updated
+        interestData.overallLastUpdated = new Date().toISOString();
 
         log.info("Overall summary and interests consolidated.");
     } catch (error) {

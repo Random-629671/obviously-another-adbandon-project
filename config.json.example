@@ -1,0 +1,30 @@
+{
+  "waiting_time": 90,
+  "username": "",
+  "summary_time": 6,
+  "inactive_wait_time_minute": 1,
+  "provider": "nvidia", 
+  "apis": {
+    "gemini": {
+        "apiKey": "YOUR_GEMINI_KEY",
+        "model": "gemma-4-31b-it"
+    },
+    "openai": {
+      "apiKey": "YOUR_OPENAI_OR_LOCAL_KEY",
+      "baseURL": "https://api.openai.com/v1",
+      "model": "gpt-4o"
+    },
+    "nvidia": {
+      "apiKey": "THE_KEY",
+      "baseURL": "https://integrate.api.nvidia.com/v1",
+      "model": "minimaxai/minimax-m3"
+    }
+  },
+  "tts": {
+    "enabled": false,
+    "model": "piper"
+  },
+  "stt": {
+    "enabled": false
+  }
+}

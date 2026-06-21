@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getConfigFiles: () => ipcRenderer.invoke('get-config-files'),
     getConfigFile: (filename) => ipcRenderer.invoke('get-config-file', filename),
     saveConfigFile: (payload) => ipcRenderer.invoke('save-config-file', payload),
+    
+    // Expose hàm getConfig ra ngoài Renderer
+    getConfig: () => ipcRenderer.invoke('get-config'),
 
     onBotResponse: (callback) => ipcRenderer.on('bot-response', (_event, value) => callback(value)),
     onLogUpdate: (callback) => ipcRenderer.on('log-update', (_event, value) => callback(value)),

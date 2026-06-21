@@ -213,7 +213,7 @@ function stopRecording() {
     }
 }
 
-export function initChat() {
+export async function initChat() {
     UIElements.recordButton = document.getElementById('record-button');
     UIElements.stopRecordButton = document.getElementById('stop-record-button');
 
@@ -227,6 +227,18 @@ export function initChat() {
     }
     if (UIElements.stopRecordButton) {
         UIElements.stopRecordButton.addEventListener('click', stopRecording);
+    }
+
+    // ĐỌC CONFIG ĐỘNG ĐỂ CHỦ ĐỘNG ẨN/HIỆN GIAO DIỆN MICROPHONE
+    try {
+        const runtimeConfig = await window.electronAPI.getConfig();
+        if (runtimeConfig && runtimeConfig.stt && runtimeConfig.stt.enabled === false) {
+            if (UIElements.recordButton) UIElements.recordButton.style.display = 'none';
+            if (UIElements.stopRecordButton) UIElements.stopRecordButton.style.display = 'none';
+            console.log("STT interface disabled according to live configuration.");
+        }
+    } catch (err) {
+        console.error("Could not evaluate live settings for UI display.", err);
     }
     
     window.electronAPI.onBotResponse(({ type, message }) => {
@@ -246,32 +258,6 @@ export function initChat() {
 
         processSegment(message);
     });
-
-    // window.electronAPI.on('play-bot-speech', async (segments) => {
-    //     for (const segment of segments) {
-    //         try {
-    //             if (currentAudio) {
-    //                 currentAudio.pause();
-    //                 currentAudio.src = '';
-    //             }
-
-    //             const audioData = await window.electronAPI.synthesizeSpeech(segment);
-    //             if (audioData) {
-    //                 currentAudio = new Audio(audioData);
-    //                 await new Promise(resolve => {
-    //                     currentAudio.onended = resolve;
-    //                     currentAudio.onerror = resolve;
-    //                     currentAudio.play().catch(error => {
-    //                         console.error("Error playing audio: ", error);
-    //                         resolve();
-    //                     });
-    //                 });
-    //             }
-    //         } catch (error) {
-    //             console.error("Failed to play: ", error);
-    //         }
-    //     }
-    // });
 
     loadChatHistory();
 }
