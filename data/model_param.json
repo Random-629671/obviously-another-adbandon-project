@@ -1,0 +1,40 @@
+{
+  "minimaxai/minimax-m3": {
+    "capacity": {
+      "isNativeTools": true,
+      "isMultimodal": true,
+      "reasoningPath": "choices.0.message.reasoning_content"
+    },
+    "params": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 40,
+      "max_tokens": 16384,
+      "chat_template_kwargs": {
+        "thinking_mode": "enabled"
+      }
+    }
+  },
+  "gemma-4-31b-it": {
+    "capacity": {
+      "isNativeTools": true,
+      "isMultimodal": true,
+      "reasoningPath": "candidates.0.groundingMetadata"
+    },
+    "params": {
+      "temperature": 1.0,
+      "max_tokens": 4096
+    }
+  },
+  "gpt-4o": {
+    "capacity": {
+      "isNativeTools": true,
+      "isMultimodal": true,
+      "reasoningPath": ""
+    },
+    "params": {
+      "temperature": 1.0,
+      "max_tokens": 4096
+    }
+  }
+}

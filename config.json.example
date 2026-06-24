@@ -3,11 +3,18 @@
   "username": "",
   "summary_time": 6,
   "inactive_wait_time_minute": 1,
-  "provider": "nvidia", 
+  "provider": "nvidia",
+  "chat_mode": "normal",
+  "proactive": {
+    "enabled": true,
+    "max_tries": 3,
+    "init_prompt": "You loaded on user system but they didn't send any message. Try to start the conversation first.",
+    "idle_prompt": "User had gone for some time. Try to continue the conversation by continue/change topic or random message based on your persona."
+  },
   "apis": {
     "gemini": {
         "apiKey": "YOUR_GEMINI_KEY",
-        "model": "gemma-4-31b-it"
+        "model": "gemini-2.5-flash"
     },
     "openai": {
       "apiKey": "YOUR_OPENAI_OR_LOCAL_KEY",

@@ -3,7 +3,6 @@ const log = require('../utils/logger');
 const path = require('path');
 const stateManager = require('./stateManager');
 const { spawn } = require('child_process');
-const { nanoid } = require('nanoid');
 const { PYTHON_PATH, TTS_PIPER_MODEL, GET_PYTHON_ENV, TEMP_PATH } = require('../utils/pythonConfig');
 
 const state = stateManager.getState();
@@ -44,7 +43,6 @@ async function synthesizeSpeech(segment) {
         });
 
         pythonProcess.stderr.on('data', (data) => {
-            //log.alert(`TTS Python stderr: ${data}`);
             stderr += data.toString();
         });
 
@@ -58,8 +56,9 @@ async function synthesizeSpeech(segment) {
                     reject(new Error('Output file missing'));
                 }
             } else {
-                log.alert('TTS Service Error', `Exit code: ${code}. Details: ${errorOutput}`);
-                reject(new Error(`TTS failed: ${errorOutput}`));
+                // SỬA LỖI: Chuyển 'errorOutput' (chưa khai báo) thành 'stderr' (đã khai báo) để tránh ReferenceError
+                log.alert('TTS Service Error', `Exit code: ${code}. Details: ${stderr}`);
+                reject(new Error(`TTS failed: ${stderr}`));
             }
         });
     });

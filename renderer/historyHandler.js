@@ -1,54 +1,46 @@
-import { UIElements } from './uiMng.js';
+import { loadSessionToChat } from './chatHandler.js';
 
-async function loadHistory() {
-    UIElements.historyList.innerHTML = 'Loading history...';
-    const historyData = await window.electronAPI.getHistory();
+export async function initHistory() {
+    const sidebarHistoryList = document.getElementById('sidebar-history-list');
+    if (!sidebarHistoryList) return;
 
-    if (!historyData || historyData.length === 0) {
-        UIElements.historyList.innerHTML = 'No history found.';
+    sidebarHistoryList.innerHTML = '<div style="text-align: center; margin: 10px; color: #b9bbbe; font-size: 12px;">Loading past chats...</div>';
+    const sessions = await window.electronAPI.getHistorySessions();
+
+    if (!sessions || sessions.length === 0) {
+        sidebarHistoryList.innerHTML = '<div style="text-align: center; margin: 10px; color: #b9bbbe; font-size: 12px;">No past conversations.</div>';
         return;
     }
 
-    // Group messages by date
-    const groupedByDate = historyData.reduce((acc, msg) => {
-        const date = new Date(msg.timestamp).toLocaleDateString(undefined, {
-            year: 'numeric', month: 'long', day: 'numeric'
-        });
-        if (!acc[date]) acc[date] = [];
-        acc[date].push(msg);
-        return acc;
-    }, {});
+    sidebarHistoryList.innerHTML = '';
 
-    UIElements.historyList.innerHTML = '';
-
-    // Create collapsible day containers
-    Object.keys(groupedByDate).reverse().forEach(date => {
-        const dayContainer = document.createElement('div');
-        dayContainer.className = 'history-day-container';
+    // Sắp xếp các phiên chat (mới nhất lên trên cùng đầu danh sách)
+    sessions.reverse().forEach(sessionFile => {
+        const item = document.createElement('div');
+        item.className = 'sidebar-history-item';
         
-        const dayHeader = document.createElement('div');
-        dayHeader.className = 'history-day-header';
-        dayHeader.textContent = `Conversation from ${date}`;
-        
-        const messagesContainer = document.createElement('div');
-        messagesContainer.className = 'history-messages';
-        messagesContainer.style.display = 'none'; // Initially collapsed
-        messagesContainer.innerHTML = groupedByDate[date].map(msg =>
-            `<div class="chat-bubble ${msg.role === 'model' ? 'bot' : 'user'}"><strong>${msg.role}:</strong> ${msg.text} <em>(${new Date(msg.timestamp).toLocaleTimeString()})</em></div>`
-        ).join('');
+        // Chuẩn hóa giao diện hiển thị tên Session
+        let displayName = sessionFile.replace('.json', '');
+        const match = displayName.match(/^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})_(.+)$/);
+        if (match) {
+            const [_, date, hr, min, sec, id] = match;
+            displayName = `${date} ${hr}:${min}:${sec} (${id.substring(0, 6)})`;
+        } else {
+            displayName = displayName.replace('history_', '').replace(/_/g, ' ');
+        }
 
-        // Toggle visibility on click
-        dayHeader.addEventListener('click', () => {
-            messagesContainer.style.display = messagesContainer.style.display === 'block' ? 'none' : 'block';
+        const title = document.createElement('span');
+        title.className = 'sidebar-history-title';
+        title.textContent = displayName;
+
+        item.addEventListener('click', () => {
+            document.querySelectorAll('.sidebar-history-item').forEach(el => el.classList.remove('active'));
+            item.classList.add('active');
+
+            loadSessionToChat(sessionFile);
         });
 
-        dayContainer.appendChild(dayHeader);
-        dayContainer.appendChild(messagesContainer);
-        UIElements.historyList.appendChild(dayContainer);
+        item.appendChild(title);
+        sidebarHistoryList.appendChild(item);
     });
-}
-
-// This function is called when the history tab is clicked
-export function initHistory() {
-    loadHistory();
 }

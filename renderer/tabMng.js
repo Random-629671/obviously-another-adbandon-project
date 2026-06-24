@@ -1,3 +1,4 @@
+// File: renderer/tabMng.js
 import { UIElements } from './uiMng.js';
 
 export function initTabs(callbacks) {
@@ -10,13 +11,8 @@ export function initTabs(callbacks) {
             const activeTabContent = document.getElementById(tab.dataset.tab);
             activeTabContent.classList.add('active');
 
-            // Trigger callbacks when a specific tab is opened
-            if (tab.dataset.tab === 'history' && callbacks.onHistoryTab) {
-                callbacks.onHistoryTab();
-            } else if (tab.dataset.tab === 'config' && callbacks.onConfigTab) {
+            if (tab.dataset.tab === 'config' && callbacks.onConfigTab) {
                 callbacks.onConfigTab();
-            } else if (tab.dataset.tab === 'log' && callbacks.onLogTab) {
-                callbacks.onLogTab();
             }
         });
     });

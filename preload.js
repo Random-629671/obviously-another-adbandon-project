@@ -1,3 +1,4 @@
+// File: preload.js (Bổ sung vào danh sách exposeInMainWorld)
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -10,8 +11,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getConfigFile: (filename) => ipcRenderer.invoke('get-config-file', filename),
     saveConfigFile: (payload) => ipcRenderer.invoke('save-config-file', payload),
     
-    // Expose hàm getConfig ra ngoài Renderer
     getConfig: () => ipcRenderer.invoke('get-config'),
+
+    getHistorySessions: () => ipcRenderer.invoke('get-history-sessions'),
+    loadHistorySession: (filename) => ipcRenderer.invoke('load-history-session', filename),
+    newChatSession: () => ipcRenderer.invoke('new-chat-session'), // MỚI ĐƯỢC THÊM
 
     onBotResponse: (callback) => ipcRenderer.on('bot-response', (_event, value) => callback(value)),
     onLogUpdate: (callback) => ipcRenderer.on('log-update', (_event, value) => callback(value)),

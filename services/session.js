@@ -3,21 +3,42 @@ const log = require('../utils/logger.js');
 const fileManager = require('../utils/fileMng.js');
 
 class Session {
-    constructor() {
-        this.sessionId = nanoid(16);
+    constructor(existingSessionId = null, filename = null) {
+        this.sessionId = existingSessionId || nanoid(16);
         this.lastMessageTime = new Date();
+        this.turns = [];
         
-        fileManager.setCurrentSessionHistoryPath(this.sessionId);
-        log.info(`Session ${this.sessionId} started.`);
+        this.isInited = this.init(filename);
+        log.info(`Session ${this.sessionId} initialized.`);
     }
 
-    addMessage(role, message) {
-        fileManager.appendMessageToHistory({
-            role: role,
-            text: message,
-            timestamp: new Date().toISOString(),
-            sessionId: this.sessionId
-        });
+    async init(filename) {
+        try {
+            await fileManager.initSessionHistory(this.sessionId, {}, "", filename);
+            log.info("Banana")
+        } catch (e) {
+            log.alert("Failed to init the session", e);
+        }
+    }
+
+    async addTurn(role, text, isThought = false, attachment = {}) {
+        await this.isInited;
+
+        const turn = {
+            attachment, text, role, createTime: new Date().toISOString(), isThought
+        }
+
+        this.turns.push(turn);
+        
+        try {
+            await fileManager.appendTurnToSession(this.sessionId, turn);
+        } catch (e) {
+            log.alert("Error add turn", e);
+        }
+    }
+
+    getTurns() {
+        return this.turns;
     }
 
     getSessionId() {
@@ -26,7 +47,6 @@ class Session {
 
     async endSession() {
         log.info(`Session ${this.sessionId} ended.`);
-        // Perform any cleanup or final saves if necessary
     }
 }
 

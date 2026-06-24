@@ -151,38 +151,60 @@ except Exception as e:
             log("Python Environment is healthy.");
         }
 
-        const isSttReady = fs.existsSync(STT_MODEL_PATH) && fs.readdirSync(STT_MODEL_PATH).length > 2; // Model thường có > 2 file (bin, config...)
+        let isSttEnabled = false;
+        let isTtsEnabled = false;
+        try {
+            const configPath = path.join(ROOT_DIR, 'config.json');
+            if (fs.existsSync(configPath)) {
+                const configObj = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+                isSttEnabled = !!configObj?.stt?.enabled;
+                isTtsEnabled = !!configObj?.tts?.enabled;
+            }
+        } catch (e) {
+            log("Could not parse config.json, defaulting AI models check to disabled.");
+        }
+
+        const isSttReady = fs.existsSync(STT_MODEL_PATH) && fs.readdirSync(STT_MODEL_PATH).length > 2;
         const isTtsReady = fs.existsSync(TTS_PIPER_MODEL);
 
-        if (!isSttReady || !isTtsReady) {
-            log("Missing AI Models. Downloading via Python Script...");
+        const needsSttDownload = isSttEnabled && !isSttReady;
+        const needsTtsDownload = isTtsEnabled && !isTtsReady;
+
+        if (needsSttDownload || needsTtsDownload) {
+            log("Missing active AI Models. Downloading via Python Script...");
             const dlScriptPath = path.join(ROOT_DIR, 'dl_models_temp.py');
             
+            // Xây dựng script tải dựa theo thiết lập thực tế
+            let downloadSteps = '';
+            if (needsSttDownload) {
+                downloadSteps += `
+print(f"Downloading STT Model to: {stt_dir}")
+snapshot_download(repo_id="systran/faster-whisper-small", local_dir=stt_dir)
+`;
+            }
+            if (needsTtsDownload) {
+                downloadSteps += `
+print(f"Downloading TTS Model to: {tts_dir}")
+os.makedirs(tts_dir, exist_ok=True)
+hf_hub_download(repo_id="rhasspy/piper-voices", filename="en/en_US/amy/medium/en_US-amy-medium.onnx", local_dir=tts_dir)
+hf_hub_download(repo_id="rhasspy/piper-voices", filename="en/en_US/amy/medium/en_US-amy-medium.onnx.json", local_dir=tts_dir)
+`;
+            }
+
             const dlScript = `
 import os
 from huggingface_hub import snapshot_download, hf_hub_download
 
-# Paths (Raw string để tránh lỗi escape trên Windows)
 stt_dir = r"${STT_MODEL_PATH}"
 tts_dir = r"${TTS_PIPER_DIR}"
-
-print(f"Downloading STT Model to: {stt_dir}")
-snapshot_download(repo_id="systran/faster-whisper-small", local_dir=stt_dir)
-
-print(f"Downloading TTS Model to: {tts_dir}")
-os.makedirs(tts_dir, exist_ok=True)
-# Tải file onnx
-hf_hub_download(repo_id="rhasspy/piper-voices", filename="en/en_US/amy/medium/en_US-amy-medium.onnx", local_dir=tts_dir)
-# Tải file json config
-hf_hub_download(repo_id="rhasspy/piper-voices", filename="en/en_US/amy/medium/en_US-amy-medium.onnx.json", local_dir=tts_dir)
-
+${downloadSteps}
 print("Download sequence finished.")
 `;
             fs.writeFileSync(dlScriptPath, dlScript);
             await runCmd(PYTHON_PATH, [dlScriptPath], ROOT_DIR, pythonEnv);
             fs.unlinkSync(dlScriptPath);
         } else {
-            log("AI Models are ready.");
+            log("AI Models state checked (disabled or already downloaded). Proceeding...");
         }
 
         log("Launching Application...");

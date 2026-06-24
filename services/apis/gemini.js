@@ -1,121 +1,51 @@
-const BaseProvider = require('./baseProvider.js');
-const log = require('../../utils/logger.js');
-const { GoogleGenAI } = require('@google/genai');
-const promptGen = require('../../data/prompt/promptGen.js');
-const modelParamsHandler = require('../../utils/modelParamsHandler.js'); // <--- IMPORT HANDLER MỚI
-
-class GeminiProvider extends BaseProvider {
-    constructor() {
-        super();
-        this.chatAPI = null;
-        this.chatModel = null;
-        this.modelNameChat = "gemini-2.5-flash";
-        this.modelNameSummarizeAnalyze = "gemini-2.5-flash";
-        this.toolList = [];
-        this.modelParams = {}; // Lưu trữ tham số mô hình
-    }
-
+/**
+ * Lớp trừu tượng BaseProvider làm hợp đồng (Interface) cho các API Provider.
+ * Chứa các phương thức helper chia sẻ tài nguyên và xử lý stream/dữ liệu OpenAI/Gemini.
+ */
+class BaseProvider {
+    /**
+     * Khởi tạo kết nối API và tạo System Instruction dựa trên Persona
+     */
     async init(config, state, toolList) {
-        this.toolList = toolList;
-        const apiKey = config.apis?.ext || config.apis?.gemini || process.env.GEMINI_API_KEY;
-        this.chatAPI = new GoogleGenAI({ apiKey: apiKey });
-
-        this.modelNameChat = config.model || "gemini-2.5-flash";
-        this.modelNameSummarizeAnalyze = config.model || "gemini-2.5-flash";
-
-        // Nạp tham số động cho mô hình Gemini đang dùng
-        this.modelParams = await modelParamsHandler.getParams(this.modelNameChat);
-
-        const ins = promptGen.getSystemInstruction(
-            state.persona,
-            state.historyLite,
-            state.interestData,
-            state.notebook,
-            toolList,
-            state.example
-        );
-
-        const geminiTools = this.mapToolsToGemini(toolList);
-
-        this.chatModel = this.chatAPI.chats.create({
-            model: this.modelNameChat,
-            config: {
-                // Áp dụng tham số cấu hình động từ modelParams
-                temperature: this.modelParams.temperature !== undefined ? this.modelParams.temperature : 1.0,
-                maxOutputTokens: this.modelParams.max_tokens || 4096,
-                systemInstruction: ins,
-                mediaResolution: 'MEDIA_RESOLUTION_MEDIUM',
-                safetySettings: [
-                    { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-                    { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-                    { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                    { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-                ],
-                tools: geminiTools.length > 0 ? [{ functionDeclarations: geminiTools }] : undefined,
-                responseMimeType: 'application/json',
-                responseSchema: {
-                    type: 'OBJECT',
-                    properties: {
-                        overallTone: {
-                            type: 'STRING',
-                            enum: ["neutral","friendly","excited","curious","playful","empathetic","encouraging","serious","flirty","comforting","frustrated"]
-                        },
-                        segments: {
-                            type: 'ARRAY',
-                            items: {
-                                type: 'OBJECT',
-                                properties: {
-                                    tone: {
-                                        type: 'STRING',
-                                        enum: ["neutral","friendly","excited","curious","playful","empathetic","encouraging","serious","flirty","comforting","frustrated"]
-                                    },
-                                    delay: { type: 'NUMBER' },
-                                    message: { type: 'STRING' }
-                                },
-                                required: ["tone", "message"]
-                            }
-                        }
-                    },
-                    required: ["overallTone", "segments"]
-                }
-            }
-        });
+        throw new Error("init() must be implemented by the provider class");
     }
 
-    mapToolsToGemini(toolList) {
-        if (!toolList || toolList.length === 0) return [];
-        return toolList.map(tool => {
-            const decl = {
-                name: tool.name,
-                description: tool.description,
-            };
-            if (tool.parameters && tool.parameters.properties) {
-                decl.parameters = {
-                    type: "OBJECT",
-                    properties: {}
-                };
-                if (tool.parameters.required) {
-                    decl.parameters.required = tool.parameters.required;
-                }
-                for (const [key, prop] of Object.entries(tool.parameters.properties)) {
-                    decl.parameters.properties[key] = {
-                        type: prop.type === "NUMBER" ? "NUMBER" : "STRING",
-                        description: prop.description
-                    };
-                    if (prop.enum) {
-                        decl.parameters.properties[key].enum = prop.enum;
-                    }
-                }
-            }
-            return decl;
-        });
+    /**
+     * Gửi tin nhắn và nhận phản hồi cấu trúc hoặc dạng stream thô
+     * @param {Array} prompt - Danh sách các prompt turns
+     * @param {Array} historyTurns - Danh sách lịch sử chat
+     * @param {Function} onChunk - Callback để gửi dữ liệu stream về UI
+     */
+    async sendMessage(prompt, historyTurns = [], onChunk = null) {
+        throw new Error("sendMessage() must be implemented by the provider class");
+    }
+
+    async dailySummary(prompt) {
+        throw new Error("dailySummary() must be implemented by the provider class");
+    }
+
+    async overallSummary(prompt) {
+        throw new Error("overallSummary() must be implemented by the provider class");
+    }
+
+    async proactiveMessageMaker(prompt) {
+        return "";
+    }
+
+    async initalMessageMaker(prompt) {
+        return "";
+    }
+
+    // --- REFACTORED SHARED LOGIC ---
+
+    getNestedValue(obj, pathStr) {
+        if (!pathStr) return "";
+        return pathStr.split('.').reduce((acc, part) => acc && acc[part], obj);
     }
 
     convertArgsObjectToArray(funcName, argsObj) {
         const tool = this.toolList.find(t => t.name === funcName);
-        if (!tool || !tool.parameters || !tool.parameters.call) {
-            return [];
-        }
+        if (!tool || !tool.parameters || !tool.parameters.call) return [];
         const paramNames = tool.parameters.call.split(',').map(p => p.trim());
         return paramNames.map(name => {
             const val = argsObj[name];
@@ -123,148 +53,131 @@ class GeminiProvider extends BaseProvider {
         });
     }
 
-    async sendMessage(prompt) {
-        try {
-            const response = await this.chatModel.sendMessage({ message: prompt });
-            
-            let nativeCalls = [];
-            if (response.functionCalls) {
-                nativeCalls = response.functionCalls;
-            } else if (response.candidates?.[0]?.content?.parts) {
-                const parts = response.candidates[0].content.parts;
-                for (const part of parts) {
-                    if (part.functionCall) {
-                        nativeCalls.push(part.functionCall);
+    combineSequentialTurnsForOpenAI(turns, isMultimodal) {
+        const merged = [];
+        let currentGroup = null;
+
+        for (const turn of turns) {
+            let role = turn.role === "model" ? "assistant" : turn.role;
+            if (role === "system") {
+                role = "system";
+            }
+
+            let textContent = turn.text || "";
+            if (turn.isThought && textContent) {
+                textContent = `<think>${textContent}</think>`;
+            }
+
+            const parts = [];
+            if (turn.attachment && turn.attachment.data && isMultimodal) {
+                parts.push({
+                    type: "image_url",
+                    image_url: { url: `data:${turn.attachment.mimeType || "image/jpeg"};base64,${turn.attachment.data}` }
+                });
+            }
+            if (textContent) {
+                parts.push({ type: "text", text: textContent });
+            }
+
+            if (!currentGroup || currentGroup.role !== role) {
+                if (currentGroup) {
+                    if (currentGroup.content.length === 1 && currentGroup.content[0].type === "text") {
+                        currentGroup.content = currentGroup.content[0].text;
+                    }
+                    merged.push(currentGroup);
+                }
+                currentGroup = { role, content: parts };
+            } else {
+                currentGroup.content.push(...parts);
+            }
+        }
+        if (currentGroup) {
+            if (currentGroup.content.length === 1 && currentGroup.content[0].type === "text") {
+                currentGroup.content = currentGroup.content[0].text;
+            }
+            merged.push(currentGroup);
+        }
+        return merged;
+    }
+
+    mapToolsToOpenAI(toolList) {
+        if (!toolList || toolList.length === 0) return [];
+        return toolList.map(tool => {
+            const decl = {
+                type: "function",
+                function: { name: tool.name, description: tool.description }
+            };
+            if (tool.parameters && tool.parameters.properties) {
+                decl.function.parameters = { type: "object", properties: {}, additionalProperties: false };
+                if (tool.parameters.required) decl.function.parameters.required = tool.parameters.required;
+                for (const [key, prop] of Object.entries(tool.parameters.properties)) {
+                    decl.function.parameters.properties[key] = {
+                        type: prop.type === "NUMBER" ? "number" : "string",
+                        description: prop.description
+                    };
+                    if (prop.enum) decl.function.parameters.properties[key].enum = prop.enum;
+                }
+            }
+            return decl;
+        });
+    }
+
+    /**
+     * Tiêu chuẩn hóa xử lý luồng stream Server-Sent Events (SSE) cho OpenAI/Nvidia NIM
+     */
+    async parseSSE(response, onChunk) {
+        const body = response.body;
+        if (!body) return;
+
+        if (typeof body.getReader === "function") {
+            const reader = body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                let lines = buffer.split("\n");
+                buffer = lines.pop();
+                for (const line of lines) {
+                    const cleaned = line.trim();
+                    if (!cleaned) continue;
+                    if (cleaned === "data: [DONE]") continue;
+                    if (cleaned.startsWith("data: ")) {
+                        try {
+                            const json = JSON.parse(cleaned.slice(6));
+                            const content = json.choices?.[0]?.delta?.content || "";
+                            if (content) onChunk(content);
+                        } catch (e) {}
                     }
                 }
             }
-
-            if (nativeCalls && nativeCalls.length > 0) {
-                const functionCalls = nativeCalls.map(call => {
-                    const argsArray = this.convertArgsObjectToArray(call.name, call.args || {});
-                    return {
-                        name: call.name,
-                        args: argsArray
-                    };
+        } else if (typeof body.on === "function") {
+            return new Promise((resolve) => {
+                let buffer = "";
+                body.on("data", (chunk) => {
+                    buffer += chunk.toString("utf8");
+                    let lines = buffer.split("\n");
+                    buffer = lines.pop();
+                    for (const line of lines) {
+                        const cleaned = line.trim();
+                        if (!cleaned) continue;
+                        if (cleaned === "data: [DONE]") continue;
+                        if (cleaned.startsWith("data: ")) {
+                            try {
+                                const json = JSON.parse(cleaned.slice(6));
+                                const content = json.choices?.[0]?.delta?.content || "";
+                                if (content) onChunk(content);
+                            } catch (e) {}
+                        }
+                    }
                 });
-
-                return {
-                    overallTone: "neutral",
-                    segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls
-                };
-            }
-
-            return JSON.parse(response.text);
-        } catch (error) {
-            log.alert("Error sending message to Gemini", error);
-            return {
-                overallTone: "neutral",
-                segments: [{ tone: "neutral", message: "Gặp sự cố khi kết nối đến máy chủ Gemini." }],
-                functionCalls: null
-            };
+                body.on("end", () => {
+                    resolve();
+                });
+            });
         }
-    }
-
-    async gen(prompt, config) {
-        // Áp dụng tham số cấu hình động cho các hoạt động generate tĩnh (tóm tắt, phân tích)
-        const finalConfig = {
-            ...config,
-            temperature: this.modelParams.temperature !== undefined ? this.modelParams.temperature : 1.0,
-            maxOutputTokens: this.modelParams.max_tokens || 4096
-        };
-
-        const result = await this.chatAPI.models.generateContent({
-            model: this.modelNameSummarizeAnalyze,
-            contents: prompt,
-            config: finalConfig
-        });
-        return JSON.parse(result.candidates[0].content.parts[0].text);
-    }
-
-    async dailySummary(prompt) {
-        return this.gen(prompt, {
-            responseMimeType: 'application/json',
-            responseSchema: {
-                type: 'OBJECT',
-                properties: {
-                    summary: { type: 'STRING' },
-                    interests: { type: 'ARRAY', items: { type: 'STRING' } },
-                    sentiment: {
-                        type: 'OBJECT',
-                        properties: { tone: { type: 'STRING' }, reaction: { type: 'STRING' } },
-                        required: ["tone", "reaction"]
-                    },
-                    improvementRoom: { type: 'ARRAY', items: { type: 'STRING' } },
-                    openloop: { type: 'ARRAY', items: { type: 'STRING' } }
-                },
-                required: ["summary", "interests", "sentiment", "improvementRoom", "openloop"]
-            }
-        });
-    }
-
-    async overallSummary(prompt) {
-        return this.gen(prompt, {
-            responseMimeType: 'application/json',
-            responseSchema: {
-                type: 'OBJECT',
-                properties: {
-                    overallSummary: { type: 'STRING' },
-                    overallInterests: { type: 'ARRAY', items: { type: 'STRING' } },
-                    overallSentiment: {
-                        type: 'OBJECT',
-                        properties: { overall_tone: { type: 'STRING' }, recent_reaction: { type: 'STRING' } },
-                        required: ["overall_tone", "recent_reaction"]
-                    },
-                    improvementRoom: { type: 'ARRAY', items: { type: 'STRING' } },
-                    overallOpenloop: { type: 'ARRAY', items: { type: 'STRING' } }
-                },
-                required: ["overallSummary", "overallInterests", "overallSentiment", "improvementRoom", "overallOpenloop"]
-            }
-        });
-    }
-
-    async proactiveMessageMaker(prompt) {
-        return this.gen(prompt, {
-            responseMimeType: 'application/json',
-            responseSchema: {
-                type: 'OBJECT',
-                properties: {
-                    overallTone: { type: 'STRING' },
-                    segments: {
-                        type: 'ARRAY',
-                        items: {
-                            type: 'OBJECT',
-                            properties: { tone: { type: 'STRING' }, message: { type: 'STRING' } },
-                            required: ["tone", "message"]
-                        }
-                    }
-                },
-                required: ["overallTone", "segments"]
-            }
-        });
-    }
-
-    async initalMessageMaker(prompt) {
-        return this.gen(prompt, {
-            responseMimeType: 'application/json',
-            responseSchema: {
-                type: 'OBJECT',
-                properties: {
-                    overallTone: { type: 'STRING' },
-                    segments: {
-                        type: 'ARRAY',
-                        items: {
-                            type: 'OBJECT',
-                            properties: { tone: { type: 'STRING' }, message: { type: 'STRING' } },
-                            required: ["tone", "message"]
-                        }
-                    }
-                },
-                required: ["overallTone", "segments"]
-            }
-        });
     }
 }
 
-module.exports = GeminiProvider;
+module.exports = BaseProvider;

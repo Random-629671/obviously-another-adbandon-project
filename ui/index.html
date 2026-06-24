@@ -1,22 +1,31 @@
+<!-- File: ui/index.html -->
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>At least, working app (i guess)</title>
+    <title>Personal AI Companion</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div class="container">
+        <!-- LEFT PANE: Giao diện ChatGPT-style (Rộng 20vw) -->
         <nav class="sidebar">
-            <div class="tabs">
-                <button class="tab-button active" data-tab="chat">Chat</button>
-                <button class="tab-button" data-tab="config">Config</button>
-                <button class="tab-button" data-tab="log">Log</button>
+            <div class="sidebar-header">
+                <button id="new-chat-button" class="sidebar-button primary">＋ New Chat</button>
             </div>
-            <div class="info-panel">
-                <!-- Random information can go here later -->
+            
+            <div class="sidebar-history-container">
+                <div class="section-title">Past Conversations</div>
+                <div id="sidebar-history-list"></div>
+            </div>
+            
+            <div class="sidebar-footer">
+                <button class="tab-button active" data-tab="chat">💬 Chat Window</button>
+                <button class="tab-button" data-tab="config">⚙ File Config</button>
             </div>
         </nav>
+
+        <!-- MAIN AREA: Cửa sổ hiển thị nội dung chính -->
         <main class="main-content">
             <!-- Chat Tab -->
             <div id="chat" class="tab-content active">
@@ -24,27 +33,62 @@
                 <div class="chat-input-area">
                     <button id="record-button" class="stt-button">🎤</button>
                     <button id="stop-record-button" class="stt-button" style="display: none;">■</button>
+                    
+                    <!-- Nút tải ảnh đính kèm (chỉ hiện khi model hỗ trợ Multimodal) -->
+                    <div id="multimodal-input-container" style="display: none; margin-right: 10px;">
+                        <input type="file" id="media-attachment-input" accept="image/*" style="display: none;">
+                        <button id="attach-media-button" class="stt-button">📎</button>
+                    </div>
+
                     <input type="text" id="chat-input" placeholder="Type your message here...">
                     <button id="send-button">➤</button>
+                </div>
+                <!-- Vùng hiển thị xem trước ảnh đính kèm -->
+                <div id="media-preview-container" style="display: none;">
+                    <img id="media-preview-img" src="">
+                    <button id="remove-media-button">❌ Remove</button>
                 </div>
             </div>
 
             <!-- Config Tab -->
             <div id="config" class="tab-content">
-                <!-- NEW: Container for config controls -->
                 <div id="config-controls">
                     <select id="config-file-dropdown"></select>
                     <button id="config-save-button">Save Changes</button>
                 </div>
                 <div id="config-view"></div>
             </div>
-
-            <!-- Log Tab -->
-            <div id="log" class="tab-content">
-                <h2>Application Log</h2>
-                <pre id="log-output"></pre>
-            </div>
         </main>
+
+        <!-- RIGHT PANE: Panel tinh chỉnh thông số Model trực tiếp (Rộng 20vw) -->
+        <aside class="right-pane">
+            <h3>Model Management</h3>
+            
+            <div class="right-pane-group">
+                <label for="right-pane-provider-select">API Provider</label>
+                <select id="right-pane-provider-select">
+                    <option value="gemini">Gemini</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="nvidia">Nvidia NIM</option>
+                </select>
+            </div>
+
+            <div class="right-pane-group">
+                <label for="right-pane-model-select">Active Model</label>
+                <select id="right-pane-model-select">
+                    <!-- Nạp động qua JS dựa trên các khoá của model_param.json -->
+                </select>
+            </div>
+
+            <hr class="pane-divider">
+            
+            <h4>Live Parameters</h4>
+            <div id="right-pane-parameters-container">
+                <!-- Sẽ kết xuất động theo JSON -->
+            </div>
+
+            <button id="right-pane-save-button">Apply Model Settings</button>
+        </aside>
     </div>
     <script type="module" src="../renderer/index.js"></script>
 </body>

@@ -24,7 +24,6 @@ function sendChatMessageToUI(segments) {
 async function initializeService() {
     await stateManager.loadInitState();
     const state = stateManager.getState();
-
     const provider = state.config.provider || "gemini";
     log.info(`Initializing generalized service with provider: ${provider}`);
 
@@ -47,10 +46,8 @@ async function initializeService() {
                 throw new Error(`Unsupported provider: ${provider}`);
         }
 
-        // Khởi tạo Provider thống nhất bằng cấu trúc dữ liệu thô
         await api.init(state.config, state, state.functionList);
         functionHandler.sendMessageCallback(sendMessage);
-        log.info("Initing done, me go home.");
     } catch (error) {
         log.alert("Failed to dynamically initialize api provider", error);
         throw error;
@@ -61,47 +58,91 @@ async function sendMessage(message, isSystem = false) {
     if (!currentSession) currentSession = new Session();
 
     const role = isSystem ? "system" : "user";
-    const prompt = [];
-
-    if (isSystem) {
-        if (message.method == "inline" && message.datatype == "image") {
-            for (const img of message.inline) {
-                prompt.push({ inlineData: { mimeType: "image/jpeg", data: img } });
-            }
-        } else if (message.method == "prompt") {
-            const fullText = `${message.message}. Returned result: ${message.result}`;
-            prompt.push({ text: fullText });
-        } else {
-            prompt.push({ text: message.message });
-        }
-    } else {
-        prompt.push({ text: message });
-        currentSession.addMessage(role, message);
+    const textContent = typeof message === "string" ? message : (message.message || "");
+    
+    let attachment = {};
+    if (typeof message === 'object' && message !== null && message.attachment) {
+        attachment = message.attachment;
     }
 
-    try {
-        const result = await api.sendMessage(prompt);
-        if (result && result.segments) {
-            const responseText = result.segments.map(seg => seg.message).join('\n');
-            currentSession.addMessage('model', responseText);
-            sendChatMessageToUI(result.segments);
+    await currentSession.addTurn(role, textContent, false, attachment);
 
-            if (result.functionCalls) {
-                for (const func of result.functionCalls) {
-                    // Xử lý an toàn: Đồng bộ kiểu dữ liệu args mảng/chuỗi trước khi thực thi
-                    const argVal = Array.isArray(func.args) ? JSON.stringify(func.args) : func.args;
-                    functionHandler.exec(func.name, argVal);
+    const turns = currentSession.getTurns();
+
+    let lastModelIndex = -1;
+    for (let i = turns.length - 2; i >= 0; i--) {
+        if (turns[i].role === "model") {
+            lastModelIndex = i;
+            break;
+        }
+    }
+
+    const historyTurns = turns.slice(0, lastModelIndex + 1);
+    const promptTurns = turns.slice(lastModelIndex + 1);
+
+    const state = stateManager.getState();
+    const chatMode = state.config.chat_mode || "neuro";
+
+    try {
+        if (chatMode === "normal") {
+            // Hiển thị bong bóng chat trống ở UI làm tín hiệu bắt đầu stream
+            sendChatMessageToUI([{ tone: "neutral", message: "...", isChunk: true, isDone: false }]);
+
+            let accumulatedText = "";
+            await api.sendMessage(promptTurns, historyTurns, (chunk) => {
+                accumulatedText += chunk;
+                // Phát từng phân đoạn chữ thô về UI ngay lập tức
+                sendChatMessageToUI([{ tone: "neutral", message: chunk, isChunk: true, isDone: false }]);
+            });
+
+            // Gửi tín hiệu hoàn tất stream
+            sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true }]);
+
+            if (accumulatedText.trim()) {
+                await currentSession.addTurn("model", accumulatedText.trim(), false);
+            }
+        } else {
+            // Chế độ Neuro truyền thống (Không stream)
+            const result = await api.sendMessage(promptTurns, historyTurns);
+            if (result && result.segments) {
+                let actualThoughts = "";
+                let responseText = "";
+
+                result.segments.forEach(seg => {
+                    if (seg.tone === "thinking" || seg.isThought) {
+                        actualThoughts += seg.message + "\n";
+                    } else {
+                        responseText += seg.message + "\n";
+                    }
+                });
+
+                if (actualThoughts.trim()) {
+                    await currentSession.addTurn("model", actualThoughts.trim(), true);
+                }
+                if (responseText.trim()) {
+                    await currentSession.addTurn("model", responseText.trim(), false);
+                }
+
+                sendChatMessageToUI(result.segments);
+
+                if (result.functionCalls) {
+                    for (const func of result.functionCalls) {
+                        const argVal = Array.isArray(func.args) ? JSON.stringify(func.args) : func.args;
+                        functionHandler.exec(func.name, argVal);
+                    }
                 }
             }
         }
     } catch (error) {
         log.alert("Error sending message through API", error);
-        const errorResponse = {
-            overallTone: "frustrated",
-            segments: [{ tone: "serious", message: "Hệ thống gặp lỗi kết xuất trong thời gian thực." }],
-            functionCalls: null
-        };
-        sendChatMessageToUI(errorResponse.segments);
+        sendChatMessageToUI([{ tone: "serious", message: "Hệ thống gặp lỗi kết xuất trong thời gian thực." }]);
+    }
+}
+
+function setActiveSession(sessionId, sessionData, filename = null) {
+    currentSession = new Session(sessionId, filename);
+    if (sessionData && sessionData.turns) {
+        currentSession.turns = sessionData.turns;
     }
 }
 
@@ -112,54 +153,20 @@ async function summarizeAndAnalyze() {
     let historyLite = await fileManager.readHistoryLite();
     let interestData = await fileManager.readInterestData();
     const allHistory = await fileManager.readFullHistory(today);
+
+    if (!allHistory || allHistory.length === 0) {
+        log.info("No chat history available today to summarize.");
+        return;
+    }
+
     let dailySegmentsToSummarize = {};
     let overallHasNewSegments = false;
+    
     const lastUpdatedForThisDaySummary = historyLite.dailySummaries.find(summary => summary.date == today)?.lastUpdated || new Date(0).toISOString();
     const lastUpdatedForThisDayInterest = interestData.dailyInterests.find(interest => interest.date == today)?.lastUpdated || new Date(0).toISOString();
 
-    let historyLiteIndex, interestIndex, messageDate;
-    let historyEntry = {
-        "date": `${today}`,
-        "summary": "",
-        "overloop": [],
-        "lastUpdated": ""
-    };
-
-    let interestEntry = {
-        "date": `${today}`,
-        "interests": [],
-        "sentiment": {
-            "tone": "",
-            "reaction": ""
-        },
-        "improvementRoom": [],
-        "lastUpdated": ""
-    };
-
     for (const msg of allHistory) {
-        if (allHistory.length == 0) {
-            messageDate = today;
-            return;
-        }
-        messageDate = fileManager.formatDate(msg.timestamp);
-
-        historyEntry = {
-            "date": `${messageDate}`,
-            "summary": "",
-            "overloop": [],
-            "lastUpdated": ""
-        };
-
-        interestEntry = {
-            "date": `${messageDate}`,
-            "interests": [],
-            "sentiment": {
-                "tone": "",
-                "reaction": ""
-            },
-            "improvementRoom": [],
-            "lastUpdated": ""
-        };
+        const messageDate = fileManager.formatDate(msg.timestamp);
 
         if (new Date(msg.timestamp).getTime() > new Date(lastUpdatedForThisDaySummary).getTime() ||
             new Date(msg.timestamp).getTime() > new Date(lastUpdatedForThisDayInterest).getTime()) {
@@ -170,11 +177,6 @@ async function summarizeAndAnalyze() {
             overallHasNewSegments = true;
         }
     }
-
-    if (historyLite.dailySummaries.findIndex(summary => summary.date == today) == -1) await historyLite.dailySummaries.push(historyEntry);
-    if (interestData.dailyInterests.findIndex(interest => interest.date == today) == -1) await interestData.dailyInterests.push(interestEntry);
-    historyLiteIndex = historyLite.dailySummaries.findIndex(summary => summary.date == today);
-    interestIndex = interestData.dailyInterests.findIndex(interest => interest.date == today);
 
     log.info(`Total raw history messages today: ${allHistory.length}`);
     log.info(`Number of daily segments identified for new summarization: ${Object.keys(dailySegmentsToSummarize).length}`);
@@ -202,17 +204,43 @@ async function summarizeAndAnalyze() {
             currentDayText
         );
 
+        let hIndex = historyLite.dailySummaries.findIndex(summary => summary.date === date);
+        if (hIndex === -1) {
+            historyLite.dailySummaries.push({
+                date: date,
+                summary: "",
+                overloop: [],
+                lastUpdated: ""
+            });
+            hIndex = historyLite.dailySummaries.length - 1;
+        }
+
+        let iIndex = interestData.dailyInterests.findIndex(interest => interest.date === date);
+        if (iIndex === -1) {
+            interestData.dailyInterests.push({
+                date: date,
+                interests: [],
+                sentiment: {
+                    tone: "",
+                    reaction: ""
+                },
+                improvementRoom: [],
+                lastUpdated: ""
+            });
+            iIndex = interestData.dailyInterests.length - 1;
+        }
+
         try {
             const dailyAnalysis = await api.dailySummary(dailyPrompt);
 
-            historyLite.dailySummaries[historyLiteIndex].summary = dailyAnalysis.summary;
-            historyLite.dailySummaries[historyLiteIndex].lastUpdated = new Date().toISOString();
-            historyLite.dailySummaries[historyLiteIndex].openloop = dailyAnalysis.openloop;
+            historyLite.dailySummaries[hIndex].summary = dailyAnalysis.summary;
+            historyLite.dailySummaries[hIndex].lastUpdated = new Date().toISOString();
+            historyLite.dailySummaries[hIndex].overloop = dailyAnalysis.openloop || dailyAnalysis.overloop || [];
 
-            interestData.dailyInterests[interestIndex].interests = dailyAnalysis.interests;
-            interestData.dailyInterests[interestIndex].sentiment = dailyAnalysis.sentiment;
-            interestData.dailyInterests[interestIndex].improvementRoom = dailyAnalysis.improvementRoom;
-            interestData.dailyInterests[interestIndex].lastUpdated = new Date().toISOString();
+            interestData.dailyInterests[iIndex].interests = dailyAnalysis.interests || [];
+            interestData.dailyInterests[iIndex].sentiment = dailyAnalysis.sentiment || { tone: "", reaction: "" };
+            interestData.dailyInterests[iIndex].improvementRoom = dailyAnalysis.improvementRoom || [];
+            interestData.dailyInterests[iIndex].lastUpdated = new Date().toISOString();
             
             log.info(`Daily summary for ${date} updated.`);
         } catch (error) {
@@ -230,12 +258,12 @@ async function summarizeAndAnalyze() {
         const overallAnalysis = await api.overallSummary(overallSummarizePrompt);
         
         historyLite.overallSummary = overallAnalysis.overallSummary;
-        historyLite.overallOpenloop = overallAnalysis.overallOpenloop;
+        historyLite.overallOpenloop = overallAnalysis.overallOpenloop || [];
         historyLite.overallLastUpdated = new Date().toISOString();
 
-        interestData.overallInterests = overallAnalysis.overallInterests;
-        interestData.overallSentiment = overallAnalysis.overallSentiment;
-        interestData.overallImprovementRoom = overallAnalysis.improvementRoom;
+        interestData.overallInterests = overallAnalysis.overallInterests || [];
+        interestData.overallSentiment = overallAnalysis.overallSentiment || { overall_tone: "neutral", recent_reaction: "neutral" };
+        interestData.overallImprovementRoom = overallAnalysis.improvementRoom || [];
         interestData.overallLastUpdated = new Date().toISOString();
 
         log.info("Overall summary and interests consolidated.");
@@ -252,5 +280,6 @@ module.exports = {
     initializeService,
     sendMessage,
     summarizeAndAnalyze,
-    registerUICallback
+    registerUICallback,
+    setActiveSession
 };

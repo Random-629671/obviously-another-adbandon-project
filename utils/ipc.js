@@ -2,26 +2,42 @@ const { ipcMain } = require('electron');
 const chatbotService = require('../services/serviceHandler.js');
 const fileManager = require('../utils/fileMng');
 const log = require('../utils/logger');
-const config = require('../config.json');
 const tts = require('../services/tts');
 const stt = require('../services/stt');
 const path = require('path');
 const fs = require('fs-extra');
 const { TEMP_PATH } = require('./pythonConfig');
 
-const waitingTime = config.inactive_wait_time_minute * 60 * 1000;
-
 let isUserSent = false, timeout = null, proactiveTries = 0;
+
+function getLiveConfig() {
+    try {
+        const configPath = path.join(__dirname, '../config.json');
+        if (fs.existsSync(configPath)) {
+            return fs.readJsonSync(configPath);
+        }
+    } catch (e) {
+        log.warn("Failed to read config.json dynamically, falling back.", e);
+    }
+    return {
+        waiting_time: 90,
+        inactive_wait_time_minute: 1,
+        provider: "gemini",
+        proactive: { enabled: false }
+    };
+}
 
 function registerIpcHandlers(mainWindow) {
     proactiveMessageSingal();
     
     ipcMain.on('send-message', async (event, userMessage) => {
-        if (!userMessage || !userMessage.trim()) {
+        if (!userMessage || (typeof userMessage === 'string' && !userMessage.trim())) {
             mainWindow.webContents.send('bot-response', { type: 'bot', message: "I didn't catch that. Could you please repeat?" });
             return;
         }
-        log.info(`User: ${userMessage}`);
+
+        const logMsg = typeof userMessage === 'string' ? userMessage : userMessage.message;
+        log.info(`User: ${logMsg}`);
         mainWindow.webContents.send('bot-response', { type: 'bot', message: '...' });
 
         chatbotService.sendMessage(userMessage);
@@ -32,12 +48,28 @@ function registerIpcHandlers(mainWindow) {
         isUserSent = true;
     });
 
-    ipcMain.handle('get-history', () => fileManager.readFullFullHistory());
+    ipcMain.handle('get-history', () => fileManager.readGlobalHistory());
     ipcMain.handle('get-config-files', () => fileManager.getConfigFiles());
     ipcMain.handle('get-config-file', (event, filename) => fileManager.readConfigFile(filename));
     ipcMain.handle('save-config-file', (event, { filename, data }) => fileManager.writeConfigFile(filename, data));
     
-    // Đăng ký IPC lấy config thời gian thực cho Renderer Process
+    ipcMain.handle('get-history-sessions', () => fileManager.getHistorySessions());
+    
+    ipcMain.handle('load-history-session', async (event, filename) => {
+        const sessionData = await fileManager.readHistorySession(filename);
+        if (sessionData) {
+            const parts = filename.replace('.json', '').split('_');
+            const sessionId = parts[parts.length - 1] || 'loadedSession';
+            chatbotService.setActiveSession(sessionId, sessionData, filename);
+        }
+        return sessionData;
+    });
+
+    ipcMain.handle('new-chat-session', () => {
+        chatbotService.setActiveSession(null, null, null);
+        return { success: true };
+    });
+
     ipcMain.handle('get-config', () => fileManager.readConfig());
 
     ipcMain.handle('get-log-content', async () => {
@@ -52,7 +84,6 @@ function registerIpcHandlers(mainWindow) {
 
     ipcMain.handle('synthesize-speech', async (event, segment) => {
         const liveConfig = await fileManager.readConfig();
-        // Kiểm tra cấu hình TTS có bật hay không
         if (liveConfig?.tts?.enabled === false) {
             log.info("TTS skipped - currently disabled in configuration.");
             return null;
@@ -80,7 +111,6 @@ function registerIpcHandlers(mainWindow) {
 
     ipcMain.handle('transcribe-audio', async (event, audioBuffer) => {
         const liveConfig = await fileManager.readConfig();
-        // Kiểm tra cấu hình STT có bật hay không
         if (liveConfig?.stt?.enabled === false) {
             log.warn("STT skipped - currently disabled in configuration.");
             return 'STT is currently disabled.';
@@ -110,16 +140,26 @@ function registerIpcHandlers(mainWindow) {
 }
 
 function proactiveMessageSingal() {
-    if (proactiveTries <= 3) {
+    const liveConfig = getLiveConfig();
+    const proactiveConf = liveConfig.proactive || {
+        enabled: false,
+        max_tries: 3,
+        init_prompt: "You loaded on user system but they didn't send any message. Try to start the conversation first.",
+        idle_prompt: "User had gone for some time. Try to continue the conversation by continue/change topic or random message based on your persona."
+    };
+
+    if (!proactiveConf.enabled) return;
+
+    const waitingTime = (liveConfig.inactive_wait_time_minute || 1) * 60 * 1000;
+
+    if (proactiveTries <= proactiveConf.max_tries) {
         log.info("Setting proactive timeout...");
         proactiveTries++;
-        const initMsg = "You loaded on user system but they didn't send any message. Try to start the conversation first.";
-        const proactiveMsg = "User had gone for some time. Try to continue the conversation by continue/change topic or random message based on your persona.";
         timeout = setTimeout(() => {
             if (!isUserSent) {
-                chatbotService.sendMessage({ message: initMsg }, true);
+                chatbotService.sendMessage(proactiveConf.init_prompt, true);
             } else {
-                chatbotService.sendMessage({ message: proactiveMsg }, true);
+                chatbotService.sendMessage(proactiveConf.idle_prompt, true);
             }
         }, waitingTime);
     }

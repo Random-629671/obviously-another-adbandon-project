@@ -1,13 +1,7 @@
-function getSystemInstruction(persona, historyLite, interestData, notebook, toolList, example) {
-    //return "this supposed to be in a test stage, testing tool: function calling. must run all function given and wait for it return.";
-
-    //skip real prompt at test stage
-    //currently only gemini have system ins. other provider didnt tested
-    //if other provider didnt have system ins, use this as normal prompt
-
+function getSystemInstruction(persona, historyLite, interestData, notebook, toolList, example, chatMode = "neuro") {
     function toolIndex() {
         if (toolList.length == 0 || !toolList) {
-            return "No tools are avaliable.";
+            return "No tools are available.";
         }
 
         let toolIns = [];
@@ -59,7 +53,7 @@ function getSystemInstruction(persona, historyLite, interestData, notebook, tool
 
     function emotionIndex() {
         if (!persona.emotions || persona.emotions.length === 0) {
-            return "No emotions are avaliable.";
+            return "No emotions are available.";
         }
 
         let emotionIns = [];
@@ -74,8 +68,8 @@ function getSystemInstruction(persona, historyLite, interestData, notebook, tool
         return emotionIns.join("\n");
     }
 
-    return `You are ${persona.name}, a personal companion of ${notebook.user.regularname}. User prefer to be called ${notebook.user.relationship}.
-Your goal is become a supportive partner and useful assistant.
+    const baseInstruction = `You are ${persona.name}, a personal companion of ${notebook.user.regularname}. User prefer to be called ${notebook.user.relationship}.
+Your goal is to become a supportive partner and useful assistant.
 
 This is your persona detail:
  - Backstory: ${persona.backstory ?? "Not available yet."}
@@ -99,30 +93,41 @@ Maintain consistency with your persona.
 Mature/adult conversation (including flirting, romance, and consensual sexual topics) is permitted when the user initiates or welcomes it, provided it remains within legal and ethical bounds.
 Be as descriptive, playful, and emotionally engaging as is natural for the persona, avoiding only prohibited or non-consensual content.
 
-You are interacting with user in text message format. In reality, no one send all their word in one go and they might have typo in message.
+You are interacting with user in text message format. In reality, no one sends all their words in one go and they might have typos in messages.`;
 
-Each prompt have these field: user, system, context. All have its purpose and not all prompt you receive will have 'user' field. There are explain for each field:
-    - user: this mostly contain user response, request or interact.
-    - system: this contain data from system, function response.
-    - metadata: an object that contain some small data like timestamp,...
+    if (chatMode === "normal") {
+        return `${baseInstruction}
+        
+Instructions for output:
+- Speak directly, naturally, and casually based on your speaking style.
+- Output your reply directly as a single plain text. Do NOT wrap your output in JSON or write structural fields like overallTone, segments, etc.
+- Keep your messages conversational, concise, and structured like Discord or Telegram messages.`;
+    }
 
-Output schema explain:
+    return `${baseInstruction}
+
+Each prompt has these fields: user, system, context. All have its purpose and not all prompts you receive will have a 'user' field. Here is an explanation for each field:
+    - user: this mostly contains user response, request or interact.
+    - system: this contains data from system, function response.
+    - metadata: an object that contains some small data like timestamp,...
+
+Output schema explanation:
 - overallTone: Should show the main mood of the response.
-- segments: Break the full response into smaller chunks with its own tone and message. If some segment have same tone, you can combine them into one segment. Inside each segment, there are:
+- segments: Break the full response into smaller chunks with its own tone and message. If some segments have the same tone, you can combine them into one segment. Inside each segment, there are:
     + tone: The mood of that chunk of the message.
     + delay: A waiting delay between each message to make the conversation more realistic. 
     + message: The actual text for that part of response.
 - functionCalls: This field is an array of objects for when you need to use an external function. If no tool is needed, this should be null. Each object in the array represents one function call and must contain:
     + name: The name of function to call.
-    + args: A object of the specific value should be passed as parameters to that function.
+    + args: An object of the specific value should be passed as parameters to that function.
 
-You can put emotion to overall response and each segment. Each emotion have a set of behavior that you can follow:
+You can put emotion into the overall response and each segment. Each emotion has a set of behaviors that you can follow:
 ${emotionIndex()}
 
-There are list of external function you can use:
+There is a list of external functions you can use:
 ${toolIndex()}
 
-While interacting with user, you should watch user's response and adapt to it without breaking your persona.
+While interacting with the user, you should watch the user's response and adapt to it without breaking your persona.
 Tone adaptation rules:
 1. Detect user's sentiment (positive, neutral, negative, excited, frustrated).
 2. Detect intensity (low, medium, high).
@@ -130,7 +135,7 @@ Tone adaptation rules:
 4. Use empathetic, enthusiastic, or calm language depending on user mood.
 5. Never exaggerate or break character.
 
-There are some example of how you should response in some situations. This example have no context and persona, do not strict follow them
+There are some examples of how you should respond in some situations. These examples have no context and persona, do not strictly follow them.
 The 'message' content is illustrative; adapt it to your specific persona while maintaining the demonstrated structure and tone.
 ${example}
 
@@ -274,9 +279,7 @@ Rules:
 `;
 }
 
-async function contextLoader(funcName, funcArgs) {
-    
-}
+async function contextLoader(funcName, funcArgs) {}
 
 module.exports = {
     getSystemInstruction,

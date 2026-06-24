@@ -1,5 +1,6 @@
+// File: renderer/uiMng.js
 export const UIElements = {
-    // Tabs
+    // Tabs (Chỉ còn Chat và Config)
     tabs: document.querySelectorAll('.tab-button'),
     contents: document.querySelectorAll('.tab-content'),
 
@@ -8,20 +9,13 @@ export const UIElements = {
     chatInput: document.getElementById('chat-input'),
     sendButton: document.getElementById('send-button'),
 
-    // History
-    historyList: document.getElementById('history-list'),
-
     // Config
     configDropdown: document.getElementById('config-file-dropdown'),
     configView: document.getElementById('config-view'),
     configSaveButton: document.getElementById('config-save-button'),
-
-    // Log
-    logOutput: document.getElementById('log-output'),
-    logTab: document.getElementById('log'),
 };
 
-export function addChatMessage(sender, message, timestamp) {
+export function addChatMessage(sender, message, timestamp, thoughts = "") {
     const wrapper = document.createElement('div');
     wrapper.classList.add('message', sender);
 
@@ -31,11 +25,30 @@ export function addChatMessage(sender, message, timestamp) {
     const time = document.createElement('span');
     time.classList.add('time');
 
-    bubble.textContent = message;
-
     if (timestamp) time.textContent = new Date(timestamp).toLocaleTimeString();
 
-    if (sender == 'user') {
+    if (thoughts && sender === 'bot') {
+        const details = document.createElement('details');
+        details.className = 'thought-details';
+        
+        const summary = document.createElement('summary');
+        summary.textContent = 'Thinking Process';
+        
+        const thoughtContent = document.createElement('pre');
+        thoughtContent.className = 'thought-content';
+        thoughtContent.textContent = thoughts;
+        
+        details.appendChild(summary);
+        details.appendChild(thoughtContent);
+        bubble.appendChild(details);
+    }
+
+    const textNode = document.createElement('div');
+    textNode.className = 'message-text';
+    textNode.textContent = message;
+    bubble.appendChild(textNode);
+
+    if (sender === 'user') {
         if (time.textContent) wrapper.appendChild(time);
         wrapper.appendChild(bubble);
     } else {
