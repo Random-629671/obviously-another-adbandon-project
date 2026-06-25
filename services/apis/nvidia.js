@@ -124,9 +124,16 @@ class NvidiaNimProvider extends BaseProvider {
             if (!choice) throw new Error("Response choice empty from NIM.");
 
             if (chatMode === "normal") {
+                let textContent = choice.content || "";
+                let reasoning = choice.reasoning_content || "";
+                const segments = [];
+                if (reasoning.trim()) {
+                    segments.push({ tone: "thinking", message: reasoning, isThought: true });
+                }
+                segments.push({ tone: "neutral", message: textContent });
                 return {
                     overallTone: "neutral",
-                    segments: [{ tone: "neutral", message: choice.content || choice.reasoning_content || "" }]
+                    segments: segments
                 };
             }
 

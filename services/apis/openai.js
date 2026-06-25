@@ -114,8 +114,8 @@ class OpenAIProvider extends BaseProvider {
 
             if (!res.ok) throw new Error(`HTTP Error ${res.status}: ${await res.text()}`);
 
-            // Nếu chạy Stream ở chế độ thường
             if (chatMode === "normal" && onChunk) {
+                // parseSSE của BaseProvider giờ đây bóc tách cả content lẫn reasoning_content
                 await this.parseSSE(res, onChunk);
                 return null;
             }
@@ -125,9 +125,16 @@ class OpenAIProvider extends BaseProvider {
             if (!choice) throw new Error("Choice empty from provider.");
 
             if (chatMode === "normal") {
+                let textContent = choice.content || "";
+                let reasoning = choice.reasoning_content || "";
+                const segments = [];
+                if (reasoning.trim()) {
+                    segments.push({ tone: "thinking", message: reasoning, isThought: true });
+                }
+                segments.push({ tone: "neutral", message: textContent });
                 return {
                     overallTone: "neutral",
-                    segments: [{ tone: "neutral", message: choice.content || "" }]
+                    segments: segments
                 };
             }
 

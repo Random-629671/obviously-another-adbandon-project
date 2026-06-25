@@ -1,67 +1,273 @@
-/**
- * Lớp trừu tượng BaseProvider làm hợp đồng (Interface) cho các API Provider.
- * Chứa các phương thức helper chia sẻ tài nguyên và xử lý stream/dữ liệu OpenAI/Gemini.
- */
-class BaseProvider {
-    /**
-     * Khởi tạo kết nối API và tạo System Instruction dựa trên Persona
-     */
-    async init(config, state, toolList) {
-        throw new Error("init() must be implemented by the provider class");
+const BaseProvider = require('./baseProvider.js');
+const log = require('../../utils/logger.js');
+const { GoogleGenAI } = require('@google/genai');
+const promptGen = require('../../data/prompt/promptGen.js');
+const modelParamsHandler = require('../../utils/modelParamsHandler.js');
+
+class GeminiProvider extends BaseProvider {
+    constructor() {
+        super();
+        this.chatAPI = null;
+        this.modelNameChat = "gemini-2.5-flash";
+        this.modelNameSummarizeAnalyze = "gemini-2.5-flash";
+        this.toolList = [];
+        this.modelParams = {};
+        this.capacity = {};
+        this.state = null;
     }
 
-    /**
-     * Gửi tin nhắn và nhận phản hồi cấu trúc hoặc dạng stream thô
-     * @param {Array} prompt - Danh sách các prompt turns
-     * @param {Array} historyTurns - Danh sách lịch sử chat
-     * @param {Function} onChunk - Callback để gửi dữ liệu stream về UI
-     */
+    async init(config, state, toolList) {
+        this.state = state;
+        this.toolList = toolList;
+        const apiKey = config.apis?.ext || config.apis?.gemini?.apiKey || process.env.GEMINI_API_KEY;
+        this.chatAPI = new GoogleGenAI({ apiKey: apiKey });
+
+        this.modelNameChat = config.apis?.gemini?.model || "gemini-2.5-flash";
+        this.modelNameSummarizeAnalyze = this.modelNameChat;
+
+        this.modelParams = await modelParamsHandler.getParams(this.modelNameChat);
+        this.capacity = await modelParamsHandler.getCapacity(this.modelNameChat);
+    }
+
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
-        throw new Error("sendMessage() must be implemented by the provider class");
+        try {
+            const chatMode = this.state.config.chat_mode || "neuro";
+            const ins = promptGen.getSystemInstruction(
+                this.state.persona,
+                this.state.historyLite,
+                this.state.interestData,
+                this.state.notebook,
+                this.capacity.isNativeTools ? this.toolList : [],
+                this.state.example,
+                chatMode
+            );
+
+            const combinedTurns = this.combineSequentialTurns([...historyTurns, ...prompt], this.capacity.isMultimodal);
+            const contents = [];
+            let systemInstruction = ins;
+
+            for (const item of combinedTurns) {
+                if (item.role === "system") {
+                    systemInstruction += "\n" + item.parts.map(p => p.text).join("\n");
+                } else {
+                    contents.push(item);
+                }
+            }
+
+            const config = {
+                systemInstruction: systemInstruction
+            };
+
+            // Tự động kích hoạt thinking_config trên các mô hình Gemini hỗ trợ suy nghĩ
+            if (this.modelNameChat.startsWith("gemini-2.5") || this.modelNameChat.startsWith("gemini-3")) {
+                config.thinkingConfig = {
+                    includeThoughts: true
+                };
+            }
+
+            if (chatMode === "neuro") {
+                config.responseMimeType = 'application/json';
+                config.responseSchema = {
+                    type: 'OBJECT',
+                    properties: {
+                        overallTone: { type: 'STRING' },
+                        segments: {
+                            type: 'ARRAY',
+                            items: {
+                                type: 'OBJECT',
+                                properties: {
+                                    tone: { type: 'STRING' },
+                                    delay: { type: 'NUMBER' },
+                                    message: { type: 'STRING' }
+                                },
+                                required: ["tone", "message"]
+                            }
+                        }
+                    },
+                    required: ["overallTone", "segments"]
+                };
+
+                const geminiTools = this.capacity.isNativeTools ? this.mapToolsToGemini(this.toolList) : [];
+                if (geminiTools && geminiTools.length > 0) {
+                    config.tools = [{ functionDeclarations: geminiTools }];
+                }
+            }
+
+            if (this.modelParams) {
+                for (const [key, val] of Object.entries(this.modelParams)) {
+                    if (val === "remove" || val === "REMOVE") continue;
+
+                    if (key === "max_tokens") {
+                        config.maxOutputTokens = val;
+                    } else if (key === "temperature") {
+                        config.temperature = val;
+                    } else if (key === "top_p") {
+                        config.topP = val;
+                    } else if (key === "top_k") {
+                        config.topK = val;
+                    } else {
+                        config[key] = val;
+                    }
+                }
+            }
+
+            if (config.temperature === undefined && this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
+                config.temperature = 1.0;
+            }
+            if (config.maxOutputTokens === undefined && this.modelParams?.max_tokens !== "remove" && this.modelParams?.max_tokens !== "REMOVE") {
+                config.maxOutputTokens = 4096;
+            }
+
+            // CHẾ ĐỘ STREAM THƯỜNG (Có bóc tách thoughts)
+            if (chatMode === "normal" && onChunk) {
+                const responseStream = await this.chatAPI.models.generateContentStream({
+                    model: this.modelNameChat,
+                    contents: contents,
+                    config: config
+                });
+                for await (const chunk of responseStream) {
+                    if (chunk.candidates?.[0]?.content?.parts) {
+                        for (const part of chunk.candidates[0].content.parts) {
+                            if (part.text) {
+                                // Truyền trạng thái part.thought thô về luồng xử lý
+                                onChunk(part.text, !!part.thought);
+                            }
+                        }
+                    } else if (chunk.text) {
+                        onChunk(chunk.text, false);
+                    }
+                }
+                return null;
+            }
+
+            // CHẾ ĐỘ NON-STREAM (Bao gồm cả Neuro Mode)
+            const response = await this.chatAPI.models.generateContent({
+                model: this.modelNameChat,
+                contents: contents,
+                config: config
+            });
+
+            let thoughts = "";
+            let textContent = "";
+
+            if (response.candidates?.[0]?.content?.parts) {
+                for (const part of response.candidates[0].content.parts) {
+                    if (part.thought) {
+                        thoughts += part.text;
+                    } else if (part.text) {
+                        textContent += part.text;
+                    }
+                }
+            }
+
+            if (chatMode === "normal") {
+                const segments = [];
+                if (thoughts.trim()) {
+                    segments.push({ tone: "thinking", message: thoughts, isThought: true });
+                }
+                segments.push({ tone: "neutral", message: textContent });
+                return {
+                    overallTone: "neutral",
+                    segments: segments
+                };
+            }
+
+            // Chế độ Neuro (Cần ghép suy nghĩ thô thu được từ parts vào trước cấu trúc JSON)
+            let nativeCalls = [];
+            if (response.functionCalls) {
+                nativeCalls = response.functionCalls;
+            } else if (response.candidates?.[0]?.content?.parts) {
+                const parts = response.candidates[0].content.parts;
+                for (const part of parts) {
+                    if (part.functionCall) nativeCalls.push(part.functionCall);
+                }
+            }
+
+            if (nativeCalls && nativeCalls.length > 0) {
+                const functionCalls = nativeCalls.map(call => {
+                    const argsArray = this.convertArgsObjectToArray(call.name, call.args || {});
+                    return { name: call.name, args: argsArray };
+                });
+
+                return {
+                    overallTone: "neutral",
+                    segments: [{ tone: "neutral", message: "..." }],
+                    functionCalls: functionCalls
+                };
+            }
+
+            const parsed = JSON.parse(textContent || response.text);
+            if (thoughts.trim()) {
+                parsed.segments.unshift({
+                    tone: "thinking",
+                    message: thoughts,
+                    isThought: true
+                });
+            }
+            return parsed;
+        } catch (error) {
+            log.alert("Error sending message to Gemini", error);
+            return {
+                overallTone: "neutral",
+                segments: [{ tone: "neutral", message: "Gặp sự cố khi kết nối đến máy chủ Gemini." }],
+                functionCalls: null
+            };
+        }
     }
 
     async dailySummary(prompt) {
-        throw new Error("dailySummary() must be implemented by the provider class");
+        try {
+            const response = await this.chatAPI.models.generateContent({
+                model: this.modelNameSummarizeAnalyze,
+                contents: [{ role: "user", parts: [{ text: prompt }] }],
+                config: {
+                    temperature: 0.2,
+                    responseMimeType: 'application/json'
+                }
+            });
+            return JSON.parse(response.text);
+        } catch (error) {
+            log.alert("Gemini dailySummary error", error);
+            return {
+                summary: "Error generating daily summary.",
+                interests: [],
+                sentiment: { tone: "neutral", reaction: "neutral" },
+                openloop: [],
+                improvementRoom: []
+            };
+        }
     }
 
     async overallSummary(prompt) {
-        throw new Error("overallSummary() must be implemented by the provider class");
+        try {
+            const response = await this.chatAPI.models.generateContent({
+                model: this.modelNameSummarizeAnalyze,
+                contents: [{ role: "user", parts: [{ text: prompt }] }],
+                config: {
+                    temperature: 0.2,
+                    responseMimeType: 'application/json'
+                }
+            });
+            return JSON.parse(response.text);
+        } catch (error) {
+            log.alert("Gemini overallSummary error", error);
+            return {
+                overallSummary: "Error generating overall summary.",
+                overallOpenloop: [],
+                overallInterests: [],
+                overallSentiment: { overall_tone: "neutral", recent_reaction: "neutral" },
+                improvementRoom: []
+            };
+        }
     }
 
-    async proactiveMessageMaker(prompt) {
-        return "";
-    }
-
-    async initalMessageMaker(prompt) {
-        return "";
-    }
-
-    // --- REFACTORED SHARED LOGIC ---
-
-    getNestedValue(obj, pathStr) {
-        if (!pathStr) return "";
-        return pathStr.split('.').reduce((acc, part) => acc && acc[part], obj);
-    }
-
-    convertArgsObjectToArray(funcName, argsObj) {
-        const tool = this.toolList.find(t => t.name === funcName);
-        if (!tool || !tool.parameters || !tool.parameters.call) return [];
-        const paramNames = tool.parameters.call.split(',').map(p => p.trim());
-        return paramNames.map(name => {
-            const val = argsObj[name];
-            return val !== undefined ? val : null;
-        });
-    }
-
-    combineSequentialTurnsForOpenAI(turns, isMultimodal) {
+    combineSequentialTurns(turns, isMultimodal) {
         const merged = [];
         let currentGroup = null;
 
         for (const turn of turns) {
-            let role = turn.role === "model" ? "assistant" : turn.role;
-            if (role === "system") {
-                role = "system";
-            }
+            let role = turn.role === "model" ? "model" : turn.role;
+            if (role === "system") role = "system";
 
             let textContent = turn.text || "";
             if (turn.isThought && textContent) {
@@ -71,113 +277,45 @@ class BaseProvider {
             const parts = [];
             if (turn.attachment && turn.attachment.data && isMultimodal) {
                 parts.push({
-                    type: "image_url",
-                    image_url: { url: `data:${turn.attachment.mimeType || "image/jpeg"};base64,${turn.attachment.data}` }
+                    inlineData: {
+                        mimeType: turn.attachment.mimeType || "image/jpeg",
+                        data: turn.attachment.data
+                    }
                 });
             }
             if (textContent) {
-                parts.push({ type: "text", text: textContent });
+                parts.push({ text: textContent });
             }
 
             if (!currentGroup || currentGroup.role !== role) {
-                if (currentGroup) {
-                    if (currentGroup.content.length === 1 && currentGroup.content[0].type === "text") {
-                        currentGroup.content = currentGroup.content[0].text;
-                    }
-                    merged.push(currentGroup);
-                }
-                currentGroup = { role, content: parts };
+                if (currentGroup) merged.push(currentGroup);
+                currentGroup = { role, parts };
             } else {
-                currentGroup.content.push(...parts);
+                currentGroup.parts.push(...parts);
             }
         }
-        if (currentGroup) {
-            if (currentGroup.content.length === 1 && currentGroup.content[0].type === "text") {
-                currentGroup.content = currentGroup.content[0].text;
-            }
-            merged.push(currentGroup);
-        }
+        if (currentGroup) merged.push(currentGroup);
         return merged;
     }
 
-    mapToolsToOpenAI(toolList) {
+    mapToolsToGemini(toolList) {
         if (!toolList || toolList.length === 0) return [];
         return toolList.map(tool => {
-            const decl = {
-                type: "function",
-                function: { name: tool.name, description: tool.description }
-            };
+            const decl = { name: tool.name, description: tool.description };
             if (tool.parameters && tool.parameters.properties) {
-                decl.function.parameters = { type: "object", properties: {}, additionalProperties: false };
-                if (tool.parameters.required) decl.function.parameters.required = tool.parameters.required;
+                decl.parameters = { type: "OBJECT", properties: {} };
+                if (tool.parameters.required) decl.parameters.required = tool.parameters.required;
                 for (const [key, prop] of Object.entries(tool.parameters.properties)) {
-                    decl.function.parameters.properties[key] = {
-                        type: prop.type === "NUMBER" ? "number" : "string",
+                    decl.parameters.properties[key] = {
+                        type: prop.type === "NUMBER" ? "NUMBER" : "STRING",
                         description: prop.description
                     };
-                    if (prop.enum) decl.function.parameters.properties[key].enum = prop.enum;
+                    if (prop.enum) decl.parameters.properties[key].enum = prop.enum;
                 }
             }
             return decl;
         });
     }
-
-    /**
-     * Tiêu chuẩn hóa xử lý luồng stream Server-Sent Events (SSE) cho OpenAI/Nvidia NIM
-     */
-    async parseSSE(response, onChunk) {
-        const body = response.body;
-        if (!body) return;
-
-        if (typeof body.getReader === "function") {
-            const reader = body.getReader();
-            const decoder = new TextDecoder();
-            let buffer = "";
-            while (true) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
-                let lines = buffer.split("\n");
-                buffer = lines.pop();
-                for (const line of lines) {
-                    const cleaned = line.trim();
-                    if (!cleaned) continue;
-                    if (cleaned === "data: [DONE]") continue;
-                    if (cleaned.startsWith("data: ")) {
-                        try {
-                            const json = JSON.parse(cleaned.slice(6));
-                            const content = json.choices?.[0]?.delta?.content || "";
-                            if (content) onChunk(content);
-                        } catch (e) {}
-                    }
-                }
-            }
-        } else if (typeof body.on === "function") {
-            return new Promise((resolve) => {
-                let buffer = "";
-                body.on("data", (chunk) => {
-                    buffer += chunk.toString("utf8");
-                    let lines = buffer.split("\n");
-                    buffer = lines.pop();
-                    for (const line of lines) {
-                        const cleaned = line.trim();
-                        if (!cleaned) continue;
-                        if (cleaned === "data: [DONE]") continue;
-                        if (cleaned.startsWith("data: ")) {
-                            try {
-                                const json = JSON.parse(cleaned.slice(6));
-                                const content = json.choices?.[0]?.delta?.content || "";
-                                if (content) onChunk(content);
-                            } catch (e) {}
-                        }
-                    }
-                });
-                body.on("end", () => {
-                    resolve();
-                });
-            });
-        }
-    }
 }
 
-module.exports = BaseProvider;
+module.exports = GeminiProvider;

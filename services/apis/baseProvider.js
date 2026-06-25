@@ -124,6 +124,7 @@ class BaseProvider {
 
     /**
      * Tiêu chuẩn hóa xử lý luồng stream Server-Sent Events (SSE) cho OpenAI/Nvidia NIM
+     * Hỗ trợ tự động bóc tách reasoning_content thô
      */
     async parseSSE(response, onChunk) {
         const body = response.body;
@@ -146,8 +147,16 @@ class BaseProvider {
                     if (cleaned.startsWith("data: ")) {
                         try {
                             const json = JSON.parse(cleaned.slice(6));
-                            const content = json.choices?.[0]?.delta?.content || "";
-                            if (content) onChunk(content);
+                            const delta = json.choices?.[0]?.delta;
+                            const content = delta?.content || "";
+                            const reasoning = delta?.reasoning_content || "";
+                            
+                            // Phân luồng dữ liệu thô: reasoning (isThought=true) vs text thường (isThought=false)
+                            if (reasoning) {
+                                onChunk(reasoning, true);
+                            } else if (content) {
+                                onChunk(content, false);
+                            }
                         } catch (e) {}
                     }
                 }
@@ -166,8 +175,15 @@ class BaseProvider {
                         if (cleaned.startsWith("data: ")) {
                             try {
                                 const json = JSON.parse(cleaned.slice(6));
-                                const content = json.choices?.[0]?.delta?.content || "";
-                                if (content) onChunk(content);
+                                const delta = json.choices?.[0]?.delta;
+                                const content = delta?.content || "";
+                                const reasoning = delta?.reasoning_content || "";
+
+                                if (reasoning) {
+                                    onChunk(reasoning, true);
+                                } else if (content) {
+                                    onChunk(content, false);
+                                }
                             } catch (e) {}
                         }
                     }

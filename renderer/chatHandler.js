@@ -1,7 +1,7 @@
 import { UIElements, addChatMessage, addDateSeparator } from './uiMng.js';
 
 let wrappingbubble = null;
-let streamingBubble = null; // Trạng thái bong bóng lưu trữ dữ liệu stream
+let streamingBubble = null;
 const typeSpeed = 16;
 let currentAudio = null;
 
@@ -86,7 +86,6 @@ async function processSegment(segments) {
     for (const seg of normalMessages) {
         if (!wrappingbubble) {
             wrappingbubble = addChatMessage('bot', '...', null, thoughts);
-            // Nếu có delay chỉ định từ Neuro-sama thì giữ, nếu không (chế độ thường) bỏ qua delay nhân tạo
             const simulatedDelay = seg.delay !== undefined ? seg.delay : 0;
             if (simulatedDelay > 0) {
                 await delay(simulatedDelay);
@@ -112,7 +111,8 @@ async function processSegment(segments) {
 }
 
 /**
- * Xử lý kết xuất ký tự nhận được liên tục từ stream thô của API
+ * Xử lý kết xuất ký tự nhận được liên tục từ stream thô của API.
+ * Tự động tạo thẻ collapsible <details> và đẩy chữ suy nghĩ vào thời gian thực.
  */
 function handleStreamingChunk(seg) {
     if (seg.isDone) {
@@ -135,14 +135,44 @@ function handleStreamingChunk(seg) {
         activeMsgText.textContent = "";
     }
 
-    const activeMsgText = streamingBubble.querySelector('.message-text');
-    if (activeMsgText) {
-        if (activeMsgText.textContent === "...") {
-            activeMsgText.textContent = "";
+    // Nếu là dữ liệu suy nghĩ (thinking/reasoning thô)
+    if (seg.isThought) {
+        let details = streamingBubble.querySelector('.thought-details');
+        let thoughtContent = streamingBubble.querySelector('.thought-content');
+        
+        if (!details) {
+            details = document.createElement('details');
+            details.className = 'thought-details';
+            details.open = true; // Mở sẵn khối suy nghĩ khi đang stream
+            
+            const summary = document.createElement('summary');
+            summary.textContent = 'Thinking Process';
+            
+            thoughtContent = document.createElement('pre');
+            thoughtContent.className = 'thought-content';
+            
+            details.appendChild(summary);
+            details.appendChild(thoughtContent);
+            
+            // Chèn khối suy nghĩ vào trước khối tin nhắn chính thức trong bóng chat
+            const bubble = streamingBubble.querySelector('.chat-bubble');
+            const activeMsgText = streamingBubble.querySelector('.message-text');
+            bubble.insertBefore(details, activeMsgText);
         }
-        activeMsgText.textContent += seg.message;
-        UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+        
+        thoughtContent.textContent += seg.message;
+    } else {
+        // Dữ liệu văn bản câu trả lời bình thường
+        const activeMsgText = streamingBubble.querySelector('.message-text');
+        if (activeMsgText) {
+            if (activeMsgText.textContent === "...") {
+                activeMsgText.textContent = "";
+            }
+            activeMsgText.textContent += seg.message;
+        }
     }
+    
+    UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
 }
 
 function playAudio(audioPath) {
@@ -285,8 +315,13 @@ export async function initChat() {
     UIElements.stopRecordButton = document.getElementById('stop-record-button');
 
     UIElements.sendButton.addEventListener('click', handleSend);
-    UIElements.chatInput.addEventListener('keypress', (e) => {
-        if (e.key === 'Enter') handleSend();
+    
+    // Tách sự kiện lắng nghe bàn phím của ô chat
+    UIElements.chatInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault(); // Ngăn ô nhập tự xuống dòng khi gõ Enter thường
+            handleSend();
+        }
     });
 
     const attachBtn = document.getElementById('attach-media-button');
@@ -346,7 +381,6 @@ export async function initChat() {
             }
         }
 
-        // Kiểm tra xem có phải tín hiệu stream thô gửi về hay không
         const firstSeg = message[0];
         if (firstSeg && firstSeg.isChunk) {
             handleStreamingChunk(firstSeg);

@@ -85,24 +85,36 @@ async function sendMessage(message, isSystem = false) {
 
     try {
         if (chatMode === "normal") {
-            // Hiển thị bong bóng chat trống ở UI làm tín hiệu bắt đầu stream
             sendChatMessageToUI([{ tone: "neutral", message: "...", isChunk: true, isDone: false }]);
 
             let accumulatedText = "";
-            await api.sendMessage(promptTurns, historyTurns, (chunk) => {
-                accumulatedText += chunk;
-                // Phát từng phân đoạn chữ thô về UI ngay lập tức
-                sendChatMessageToUI([{ tone: "neutral", message: chunk, isChunk: true, isDone: false }]);
+            let accumulatedThoughts = "";
+
+            // Lắng nghe stream có bóc tách suy nghĩ tự động từ Provider
+            await api.sendMessage(promptTurns, historyTurns, (chunk, isThought) => {
+                if (isThought) {
+                    accumulatedThoughts += chunk;
+                    // Stream suy nghĩ lên UI
+                    sendChatMessageToUI([{ tone: "thinking", message: chunk, isChunk: true, isDone: false, isThought: true }]);
+                } else {
+                    accumulatedText += chunk;
+                    // Stream câu trả lời lên UI
+                    sendChatMessageToUI([{ tone: "neutral", message: chunk, isChunk: true, isDone: false, isThought: false }]);
+                }
             });
 
-            // Gửi tín hiệu hoàn tất stream
+            // Gửi tín hiệu đóng kết nối stream
             sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true }]);
 
+            // Lưu trữ riêng biệt lượt chat suy nghĩ & câu trả lời vào file lịch sử phiên chat một cách chuẩn chỉ
+            if (accumulatedThoughts.trim()) {
+                await currentSession.addTurn("model", accumulatedThoughts.trim(), true);
+            }
             if (accumulatedText.trim()) {
                 await currentSession.addTurn("model", accumulatedText.trim(), false);
             }
         } else {
-            // Chế độ Neuro truyền thống (Không stream)
+            // Chế độ Neuro Mode gốc
             const result = await api.sendMessage(promptTurns, historyTurns);
             if (result && result.segments) {
                 let actualThoughts = "";
