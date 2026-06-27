@@ -208,21 +208,38 @@ print("Download sequence finished.")
         }
 
         log("Launching Application...");
-        if (!fs.existsSync(ELECTRON_PATH)) {
-            throw new Error(`Electron binary missing at: ${ELECTRON_PATH}. Re-run npm install.`);
+        const isHeadless = process.argv.includes('--headless') || process.argv.includes('-h');
+
+        if (isHeadless) {
+            log("Launching Headless Server on Node.js...");
+            const app = spawn('node', ['server.js'], { 
+                stdio: 'inherit', 
+                cwd: ROOT_DIR, 
+                env: pythonEnv, 
+                shell: false 
+            });
+
+            app.on('close', (code) => {
+                log(`Headless Server closed (Code: ${code})`);
+                process.exit(code);
+            });
+        } else {
+            if (!fs.existsSync(ELECTRON_PATH)) {
+                throw new Error(`Electron binary missing at: ${ELECTRON_PATH}. Re-run npm install.`);
+            }
+
+            const app = spawn(ELECTRON_PATH, ['.'], { 
+                stdio: 'inherit', 
+                cwd: ROOT_DIR, 
+                env: pythonEnv, 
+                shell: false 
+            });
+
+            app.on('close', (code) => {
+                log(`Application closed (Code: ${code})`);
+                process.exit(code);
+            });
         }
-
-        const app = spawn(ELECTRON_PATH, ['.'], { 
-            stdio: 'inherit', 
-            cwd: ROOT_DIR, 
-            env: pythonEnv, 
-            shell: false 
-        });
-
-        app.on('close', (code) => {
-            log(`Application closed (Code: ${code})`);
-            process.exit(code);
-        });
 
     } catch (err) {
         console.error("\n[CRITICAL ERROR]", err);

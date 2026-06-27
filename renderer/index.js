@@ -1,42 +1,55 @@
-// File: renderer/index.js
 import { initTabs } from './tabMng.js';
-import { initChat } from './chatHandler.js';
+import { initChat, loadSessionToChat } from './chatHandler.js';
 import { initHistory } from './historyHandler.js';
 import { initConfig } from './configHandler.js';
 import { initRightPane } from './rightPaneHandler.js';
 import { addChatMessage } from './uiMng.js';
 
 document.addEventListener('DOMContentLoaded', () => {
-    // 1. Khởi động Tabs
+    // KHÓA TOÀN CỤC CHỐNG RƠI FILE LÀM TRÌNH DUYỆT TỰ ĐỘNG CHUYỂN TRANG
+    window.addEventListener('dragover', (e) => e.preventDefault(), false);
+    window.addEventListener('drop', (e) => e.preventDefault(), false);
+
     initTabs({
         onConfigTab: () => initConfig()
     });
     
-    // 2. Khởi động các Module chức năng
     initChat();
     initHistory();
     initRightPane();
 
-    // 3. Xử lý nút New Chat ở Sidebar phía trái
     const newChatButton = document.getElementById('new-chat-button');
     if (newChatButton) {
         newChatButton.addEventListener('click', async () => {
-            // Gọi IPC khởi tạo xoá session cũ ở BE
-            await window.electronAPI.newChatSession();
-            
-            // Xoá màn hình chat hiện tại
-            const chatWindow = document.querySelector('.chat-window');
-            if (chatWindow) chatWindow.innerHTML = '';
+            const res = await window.electronAPI.newChatSession();
+            if (res && res.success) {
+                await initHistory();
 
-            // Bỏ active tất cả các session bên thanh Sidebar
-            document.querySelectorAll('.sidebar-history-item').forEach(el => el.classList.remove('active'));
+                const chatWindow = document.querySelector('.chat-window');
+                if (chatWindow) chatWindow.innerHTML = '';
+                document.getElementById('token-count').textContent = '0 tokens';
 
-            addChatMessage('system', 'Started a new conversation. Ask me anything!');
+                loadSessionToChat(res.filename);
+                addChatMessage('system', 'Started a new conversation. Ask me anything!');
+            }
         });
     }
 
-    // Nhận sự kiện từ tiến trình chính Electron
     window.electronAPI.onAddChatMessage(({ sender, message }) => {
         addChatMessage(sender, message);
+    });
+
+    window.electronAPI.onSessionRenamed(({ filename, newTitle }) => {
+        if (window.currentActiveFilename === filename) {
+            const headerTitle = document.getElementById('active-chat-title');
+            if (headerTitle) {
+                headerTitle.textContent = newTitle;
+            }
+        }
+        
+        const sidebarItem = document.querySelector(`.sidebar-history-item[data-filename="${filename}"] .sidebar-history-title`);
+        if (sidebarItem) {
+            sidebarItem.textContent = newTitle;
+        }
     });
 });

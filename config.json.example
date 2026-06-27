@@ -5,6 +5,12 @@
   "inactive_wait_time_minute": 1,
   "provider": "nvidia",
   "chat_mode": "normal",
+  "send_keybind": "ctrl_enter",
+  "title_generation": {
+    "enabled": true,
+    "provider": "gemini",
+    "model": "gemma-4-31b-it"
+  },
   "proactive": {
     "enabled": true,
     "max_tries": 3,

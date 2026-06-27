@@ -3,6 +3,48 @@ const log = require('../../utils/logger.js');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
 
+const dailySummarySchema = {
+    type: "object",
+    properties: {
+        summary: { type: "string" },
+        interests: { type: "array", items: { type: "string" } },
+        sentiment: {
+            type: "object",
+            properties: {
+                tone: { type: "string" },
+                reaction: { type: "string" }
+            },
+            required: ["tone", "reaction"],
+            additionalProperties: false
+        },
+        improvementRoom: { type: "array", items: { type: "string" } },
+        openloop: { type: "array", items: { type: "string" } }
+    },
+    required: ["summary", "interests", "sentiment", "improvementRoom", "openloop"],
+    additionalProperties: false
+};
+
+const overallSummarySchema = {
+    type: "object",
+    properties: {
+        overallSummary: { type: "string" },
+        overallInterests: { type: "array", items: { type: "string" } },
+        overallSentiment: {
+            type: "object",
+            properties: {
+                overall_tone: { type: "string" },
+                recent_reaction: { type: "string" }
+            },
+            required: ["overall_tone", "recent_reaction"],
+            additionalProperties: false
+        },
+        improvementRoom: { type: "array", items: { type: "string" } },
+        overallOpenloop: { type: "array", items: { type: "string" } }
+    },
+    required: ["overallSummary", "overallInterests", "overallSentiment", "improvementRoom", "overallOpenloop"],
+    additionalProperties: false
+};
+
 class NvidiaNimProvider extends BaseProvider {
     constructor() {
         super();
@@ -34,9 +76,10 @@ class NvidiaNimProvider extends BaseProvider {
             this.state.historyLite,
             this.state.interestData,
             this.state.notebook,
-            this.capacity.isNativeTools ? this.toolList : [],
+            this.toolList,
             this.state.example,
-            chatMode
+            chatMode,
+            this.capacity.isNativeTools
         );
 
         const messages = [{ role: "system", content: ins }];
@@ -115,8 +158,9 @@ class NvidiaNimProvider extends BaseProvider {
             if (!res.ok) throw new Error(`NVIDIA NIM HTTP Error ${res.status}: ${await res.text()}`);
 
             if (chatMode === "normal" && onChunk) {
-                await this.parseSSE(res, onChunk);
-                return null;
+                // TỐI ƯU HÓA: Lấy mảng chunks tích hợp thành công từ baseProvider
+                const rawChunks = await this.parseSSE(res, onChunk);
+                return { raw: rawChunks };
             }
 
             const data = await res.json();
@@ -133,11 +177,12 @@ class NvidiaNimProvider extends BaseProvider {
                 segments.push({ tone: "neutral", message: textContent });
                 return {
                     overallTone: "neutral",
-                    segments: segments
+                    segments: segments,
+                    usage: { total_tokens: data.usage?.total_tokens },
+                    raw: data
                 };
             }
 
-            // Chế độ Neuro gốc
             if (choice.tool_calls && choice.tool_calls.length > 0) {
                 const functionCalls = choice.tool_calls.map(tc => {
                     const argsObj = JSON.parse(tc.function.arguments || "{}");
@@ -148,7 +193,9 @@ class NvidiaNimProvider extends BaseProvider {
                 return {
                     overallTone: "neutral",
                     segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls
+                    functionCalls: functionCalls,
+                    usage: { total_tokens: data.usage?.total_tokens },
+                    raw: data
                 };
             }
 
@@ -160,7 +207,8 @@ class NvidiaNimProvider extends BaseProvider {
             }
 
             const contentText = choice.content || choice.reasoning_content;
-            const parsed = JSON.parse(contentText);
+            const parsed = this.cleanAndParseJSON(contentText) || { overallTone: "neutral", segments: [] };
+            if (!parsed.segments) parsed.segments = [];
 
             if (reasoning) {
                 parsed.segments.unshift({
@@ -170,6 +218,8 @@ class NvidiaNimProvider extends BaseProvider {
                 });
             }
 
+            parsed.usage = { total_tokens: data.usage?.total_tokens };
+            parsed.raw = data;
             return parsed;
         } catch (error) {
             log.alert("Error sending message to NVIDIA NIM", error);
@@ -182,6 +232,33 @@ class NvidiaNimProvider extends BaseProvider {
     }
 
     async dailySummary(prompt) {
+        log.debug("Nvidia dailySummary initiated");
+        const payload = {
+            model: this.modelName,
+            messages: [{ role: "user", content: prompt }],
+            response_format: {
+                type: "json_object",
+                json_schema: {
+                    name: "daily_summary",
+                    strict: true,
+                    schema: dailySummarySchema // Sử dụng trực tiếp biến cấu trúc đã khai báo
+                }
+            }
+        };
+
+        if (this.modelParams) {
+            for (const [key, val] of Object.entries(this.modelParams)) {
+                if (val === "remove" || val === "REMOVE") continue;
+                payload[key] = val;
+            }
+        }
+
+        if (this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
+            payload.temperature = 0.2;
+        } else {
+            delete payload.temperature;
+        }
+
         try {
             const res = await fetch(`${this.baseURL}/chat/completions`, {
                 method: "POST",
@@ -189,16 +266,18 @@ class NvidiaNimProvider extends BaseProvider {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${this.apiKey}`
                 },
-                body: JSON.stringify({
-                    model: this.modelName,
-                    messages: [{ role: "user", content: prompt }],
-                    temperature: 0.2,
-                    response_format: { type: "json_object" }
-                })
+                body: JSON.stringify(payload)
             });
             if (!res.ok) throw new Error(`Nvidia NIM HTTP ${res.status}`);
             const data = await res.json();
-            return JSON.parse(data.choices[0].message.content);
+            const choice = data.choices?.[0]?.message;
+            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content (minimax-m3)
+            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const parsed = this.cleanAndParseJSON(text);
+            if (!parsed) {
+                throw new Error("Phản hồi JSON của tóm tắt hàng ngày bị rỗng hoặc không hợp lệ.");
+            }
+            return parsed;
         } catch (error) {
             log.alert("Nvidia NIM dailySummary error", error);
             return {
@@ -212,6 +291,33 @@ class NvidiaNimProvider extends BaseProvider {
     }
 
     async overallSummary(prompt) {
+        log.debug("Nvidia overallSummary initiated");
+        const payload = {
+            model: this.modelName,
+            messages: [{ role: "user", content: prompt }],
+            response_format: {
+                type: "json_object",
+                json_schema: {
+                    name: "daily_summary",
+                    strict: true,
+                    schema: overallSummarySchema
+                }
+            }
+        };
+
+        if (this.modelParams) {
+            for (const [key, val] of Object.entries(this.modelParams)) {
+                if (val === "remove" || val === "REMOVE") continue;
+                payload[key] = val;
+            }
+        }
+
+        if (this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
+            payload.temperature = 0.2;
+        } else {
+            delete payload.temperature;
+        }
+
         try {
             const res = await fetch(`${this.baseURL}/chat/completions`, {
                 method: "POST",
@@ -219,16 +325,18 @@ class NvidiaNimProvider extends BaseProvider {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${this.apiKey}`
                 },
-                body: JSON.stringify({
-                    model: this.modelName,
-                    messages: [{ role: "user", content: prompt }],
-                    temperature: 0.2,
-                    response_format: { type: "json_object" }
-                })
+                body: JSON.stringify(payload)
             });
             if (!res.ok) throw new Error(`Nvidia NIM HTTP ${res.status}`);
             const data = await res.json();
-            return JSON.parse(data.choices[0].message.content);
+            const choice = data.choices?.[0]?.message;
+            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content (minimax-m3)
+            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const parsed = this.cleanAndParseJSON(text);
+            if (!parsed) {
+                throw new Error("Phản hồi JSON của tóm tắt tổng thể bị rỗng hoặc không hợp lệ.");
+            }
+            return parsed;
         } catch (error) {
             log.alert("Nvidia NIM overallSummary error", error);
             return {

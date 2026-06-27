@@ -12,8 +12,10 @@ const MODEL_PARAMS_PATH = path.join(DATA_PATH, 'model_param.json');
 const CONFIG_PATH = path.join(__dirname, '../config.json');
 
 let currentSessionHistoryPath = null;
+let activeSessionCache = null;
 
 async function readJsonSafely(filePath, defaultValue = null) {
+    log.debug(`readJsonSafely reading from: ${filePath}`);
     try {
         if (await fs.pathExists(filePath)) {
             return await fs.readJson(filePath);
@@ -26,6 +28,7 @@ async function readJsonSafely(filePath, defaultValue = null) {
 }
 
 async function writeJsonSafely(filePath, data) {
+    log.debug(`writeJsonSafely writing to: ${filePath}`);
     try {
         await fs.outputJson(filePath, data, { spaces: 2 });
         return { success: true };
@@ -35,13 +38,120 @@ async function writeJsonSafely(filePath, data) {
     }
 }
 
-function formatDate() {
-    const date = new Date();
+function formatDate(dateInput) {
+    const date = dateInput ? new Date(dateInput) : new Date();
     return `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')}`;
 }
 
-function formatTime(time = new Date()) {
-    return `${time.getHours().toString().padStart(2, '0')}:${time.getMinutes().toString().padStart(2, '0')}:${time.getSeconds().toString().padStart(2, '0')}`;
+async function getHistoryIndex() {
+    log.debug("getHistoryIndex initiated");
+    const indexPath = path.join(HISTORY_SESSION_PATH, 'historyIndex.json');
+    await fs.ensureDir(HISTORY_SESSION_PATH);
+    
+    let indexData = { folders: {}, root: [], titles: {} };
+    if (await fs.pathExists(indexPath)) {
+        try {
+            indexData = await fs.readJson(indexPath);
+        } catch (e) {
+            log.warn("Failed to parse historyIndex.json, resetting index.", e);
+        }
+    }
+    
+    if (!indexData.titles) indexData.titles = {};
+    if (!indexData.folders) indexData.folders = {};
+    if (!indexData.root) indexData.root = [];
+    
+    const files = await getHistorySessions();
+    const indexedFiles = new Set([
+        ...indexData.root,
+        ...Object.values(indexData.folders).flat()
+    ]);
+    
+    for (const file of files) {
+        if (file !== 'historyIndex.json' && !indexedFiles.has(file)) {
+            indexData.root.unshift(file);
+        }
+        if (file !== 'historyIndex.json' && !indexData.titles[file]) {
+            const filePath = path.join(HISTORY_SESSION_PATH, file);
+            try {
+                const sessionData = await fs.readJson(filePath);
+                indexData.titles[file] = sessionData.title || "New Conversation";
+            } catch (e) {
+                indexData.titles[file] = "New Conversation";
+            }
+        }
+    }
+    
+    const actualFilesSet = new Set(files);
+    indexData.root = indexData.root.filter(f => actualFilesSet.has(f) && f !== 'historyIndex.json');
+    for (const folderName in indexData.folders) {
+        indexData.folders[folderName] = indexData.folders[folderName].filter(f => actualFilesSet.has(f));
+    }
+    
+    for (const file in indexData.titles) {
+        if (!actualFilesSet.has(file)) {
+            delete indexData.titles[file];
+        }
+    }
+    
+    await fs.writeJson(indexPath, indexData, { spaces: 2 });
+    return indexData;
+}
+
+async function saveHistoryIndex(data) {
+    log.debug("saveHistoryIndex written");
+    const indexPath = path.join(HISTORY_SESSION_PATH, 'historyIndex.json');
+    return writeJsonSafely(indexPath, data);
+}
+
+async function deleteHistorySession(filename) {
+    log.debug(`deleteHistorySession physical deletion of: ${filename}`);
+    const filePath = path.join(HISTORY_SESSION_PATH, filename);
+    try {
+        if (await fs.pathExists(filePath)) {
+            await fs.remove(filePath);
+            
+            const indexData = await getHistoryIndex();
+            indexData.root = indexData.root.filter(f => f !== filename);
+            for (const fName in indexData.folders) {
+                indexData.folders[fName] = indexData.folders[fName].filter(f => f !== filename);
+            }
+            if (indexData.titles) {
+                delete indexData.titles[filename];
+            }
+            await saveHistoryIndex(indexData);
+
+            return { success: true };
+        }
+        return { success: false, error: 'File not found.' };
+    } catch (e) {
+        log.alert("Failed to delete history file physically", e);
+        return { success: false, error: e.message };
+    }
+}
+
+async function renameHistorySession(filename, newTitle) {
+    log.debug(`renameHistorySession editing title field inside JSON for file: ${filename} -> New Title: ${newTitle}`);
+    const filePath = path.join(HISTORY_SESSION_PATH, filename);
+    
+    try {
+        if (await fs.pathExists(filePath)) {
+            const sessionData = await fs.readJson(filePath);
+            sessionData.title = newTitle;
+            await fs.writeJson(filePath, sessionData, { spaces: 2 });
+            
+            const indexData = await getHistoryIndex();
+            if (!indexData.titles) indexData.titles = {};
+            indexData.titles[filename] = newTitle;
+            await saveHistoryIndex(indexData);
+            
+            return { success: true, filename, newTitle };
+        }
+        return { success: false, error: 'File not found.' };
+    } catch (e) {
+        log.alert("Failed inside renameHistorySession", e);
+        return { success: false, error: e.message };
+    }
 }
 
 async function getConfigFiles() {
@@ -50,6 +160,7 @@ async function getConfigFiles() {
 }
 
 async function readConfigFile(filename) {
+    log.debug(`readConfigFile loading: ${filename}`);
     let filePath;
     if (filename === 'config.json') {
         filePath = CONFIG_PATH;
@@ -62,6 +173,7 @@ async function readConfigFile(filename) {
 }
 
 async function writeConfigFile(filename, data) {
+    log.debug(`writeConfigFile updating: ${filename}`);
     let filePath;
     if (filename === 'config.json') {
         filePath = CONFIG_PATH;
@@ -74,6 +186,14 @@ async function writeConfigFile(filename, data) {
     const result = await writeJsonSafely(filePath, data);
     if (result.success) {
         log.info(`Configuration updated: ${filename}`);
+        if (filename === 'model_param.json') {
+            try {
+                const modelParamsHandler = require('./modelParamsHandler.js');
+                modelParamsHandler.invalidateCache();
+            } catch (e) {
+                log.warn("Failed to invalidate cache", e);
+            }
+        }
     }
     return result;
 }
@@ -91,17 +211,21 @@ async function initSessionHistory(sessionId, modelParam = {}, systemInstruction 
         const seconds = now.getSeconds().toString().padStart(2, '0');
         const timestampStr = `${hours}-${minutes}-${seconds}`;
         
-        // Định dạng mới không còn tiền tố history_ và tích hợp giờ giấc thực tế
         currentSessionHistoryPath = path.join(HISTORY_SESSION_PATH, `${today}_${timestampStr}_${sessionId}.json`);
     }
     
     if (!await fs.pathExists(currentSessionHistoryPath)) {
         const initialStructure = {
+            title: "New Conversation",
             modelParam,
             systemInstruction,
             turns: []
         };
         await fs.writeJson(currentSessionHistoryPath, initialStructure, { spaces: 2 });
+        activeSessionCache = initialStructure; // Lưu cấu trúc mới vào cache
+    } else {
+        // Nạp sẵn dữ liệu cũ từ tệp lên cache RAM
+        activeSessionCache = await readJsonSafely(currentSessionHistoryPath);
     }
     log.info(`Active session path registered to: ${currentSessionHistoryPath}`);
 }
@@ -118,25 +242,31 @@ async function appendTurnToSession(sessionId, turn) {
         filePath = path.join(HISTORY_SESSION_PATH, `${today}_${timestampStr}_${sessionId}.json`);
         currentSessionHistoryPath = filePath;
     }
+    log.debug(`appendTurnToSession called for sessionId: ${sessionId}, turn: ${JSON.stringify(turn)}`);
     try {
         await fs.ensureDir(HISTORY_SESSION_PATH);
-        const data = await readJsonSafely(filePath, { modelParam: {}, systemInstruction: "", turns: [] });
+        let data;
+        // TỐI ƯU HÓA: Sử dụng cache RAM nếu trùng khớp đường dẫn, loại bỏ việc đọc file trùng lặp
+        if (activeSessionCache && currentSessionHistoryPath === filePath) {
+            data = activeSessionCache;
+        } else {
+            data = await readJsonSafely(filePath, { title: "New Conversation", modelParam: {}, systemInstruction: "", turns: [] });
+        }
         data.turns.push(turn);
+        activeSessionCache = data; // Cập nhật cache RAM
         await fs.writeJson(filePath, data, { spaces: 2 });
     } catch (error) {
         log.alert('Error writing turn to session history:', error);
     }
 }
 
+
 async function readHistorySession(filenameOrId) {
+    log.debug(`readHistorySession request for: ${filenameOrId}`);
     let filePath;
     if (filenameOrId.endsWith('.json')) {
         filePath = path.join(HISTORY_SESSION_PATH, filenameOrId);
     } else {
-        // Nếu truyền sessionId thô, kiểm tra xem có khớp với session hiện tại hay không
-        // Nó đ :D
-        // There are smt wrong in this func, mostly bc the id broke
-        // I should add bunch of log but nah
         if (currentSessionHistoryPath && filenameOrId === path.basename(currentSessionHistoryPath, '.json').split('_').pop()) {
             filePath = currentSessionHistoryPath;
         } else {
@@ -147,26 +277,38 @@ async function readHistorySession(filenameOrId) {
                     filePath = path.join(HISTORY_SESSION_PATH, matchedFile);
                 } else {
                     const today = formatDate();
-                    filePath = path.join(HISTORY_SESSION_PATH, `${today}_${filenameOrId}.json`);
+                    filePath = path.join(HISTORY_SESSION_PATH, `${today}_00-00-00_${filenameOrId}.json`);
                 }
             } catch (e) {
                 const today = formatDate();
-                filePath = path.join(HISTORY_SESSION_PATH, `${today}_${filenameOrId}.json`);
+                filePath = path.join(HISTORY_SESSION_PATH, `${today}_00-00-00_${filenameOrId}.json`);
             }
         }
     }
-    return readJsonSafely(filePath);
+    const sessionData = await readJsonSafely(filePath);
+    // Đồng bộ cache RAM nếu tệp được đọc trùng khớp với session đang hoạt động
+    if (currentSessionHistoryPath === filePath) {
+        activeSessionCache = sessionData;
+    }
+    return sessionData;
+}
+
+async function writeHistorySession(filename, data) {
+    log.debug(`writeHistorySession writing to session file: ${filename}`);
+    const filePath = path.join(HISTORY_SESSION_PATH, filename);
+    if (currentSessionHistoryPath === filePath) {
+        activeSessionCache = data; // Đồng bộ cache RAM khi có tác vụ ghi ngoài (rerun/delete/branch)
+    }
+    return writeJsonSafely(filePath, data);
 }
 
 async function getHistorySessions() {
     try {
         if (!await fs.pathExists(HISTORY_SESSION_PATH)) return [];
         const files = await fs.readdir(HISTORY_SESSION_PATH);
-        // Hỗ trợ lọc cả file cũ (history_...) lẫn file mới (YYYY-MM-DD_...)
         const historyFiles = files.filter(file => {
-            return (file.startsWith('history_') || /^\d{4}-\d{2}-\d{2}/.test(file)) && file.endsWith('.json');
+            return (file.startsWith('history_') || /^\d{4}-\d{2}-\d{2}/.test(file)) && file.endsWith('.json') && file !== 'historyIndex.json';
         });
-        // Sắp xếp tăng dần theo bảng chữ cái (giúp phân loại thời gian chuẩn xác nhất)
         return historyFiles.sort();
     } catch (error) {
         log.alert('Error getting history sessions:', error);
@@ -205,7 +347,7 @@ async function readGlobalHistory() {
     try {
         if (!await fs.pathExists(HISTORY_SESSION_PATH)) return [];
         const files = (await fs.readdir(HISTORY_SESSION_PATH))
-            .filter(file => (file.startsWith('history_') || /^\d{4}-\d{2}-\d{2}/.test(file)) && file.endsWith('.json'))
+            .filter(file => (file.startsWith('history_') || /^\d{4}-\d{2}-\d{2}/.test(file)) && file.endsWith('.json') && file !== 'historyIndex.json')
             .map(file => path.join(HISTORY_SESSION_PATH, file));
 
         let fullHistory = [];
@@ -237,9 +379,14 @@ module.exports = {
     initSessionHistory,
     appendTurnToSession,
     readHistorySession,
+    writeHistorySession, // Thêm export
     getHistorySessions,
     readFullHistory,
     readGlobalHistory,
+    getHistoryIndex,
+    saveHistoryIndex,
+    deleteHistorySession,
+    renameHistorySession,
     writeHistoryLite: (data) => writeJsonSafely(HISTORY_LITE_PATH, data),
     readHistoryLite: () => readJsonSafely(HISTORY_LITE_PATH, {
         overallSummary: "No past conversations yet.",
@@ -265,8 +412,9 @@ module.exports = {
         catch (e) { return `Error reading file: ${e.message}`; }
     },
     formatDate,
-    formatTime,
     getConfigFiles,
     readConfigFile,
-    writeConfigFile
+    writeConfigFile,
+    currentSessionHistoryPath: () => currentSessionHistoryPath,
+    setCurrentSessionHistoryPath: (p) => { currentSessionHistoryPath = p; }
 };

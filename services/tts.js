@@ -5,8 +5,6 @@ const stateManager = require('./stateManager');
 const { spawn } = require('child_process');
 const { PYTHON_PATH, TTS_PIPER_MODEL, GET_PYTHON_ENV, TEMP_PATH } = require('../utils/pythonConfig');
 
-const state = stateManager.getState();
-
 async function synthesizeSpeech(segment) {
     return new Promise(async (resolve, reject) => {
         const { message, tone } = segment;
@@ -20,12 +18,15 @@ async function synthesizeSpeech(segment) {
         const outputPath = path.join(TEMP_PATH, uniqueId);
         const scriptPath = path.join(__dirname, 'tts', 'handler.py');
 
+        const state = stateManager.getState();
+        const ttsModel = state?.config?.tts?.model || 'piper';
+
         const args = [
             scriptPath,
             '--text', message,
             '--tone', tone || 'friendly',
             '--output', outputPath,
-            '--model', state.config.tts?.model || 'piper',
+            '--model', ttsModel,
             '--model_dir', TTS_PIPER_MODEL
         ];
 
@@ -56,7 +57,6 @@ async function synthesizeSpeech(segment) {
                     reject(new Error('Output file missing'));
                 }
             } else {
-                // SỬA LỖI: Chuyển 'errorOutput' (chưa khai báo) thành 'stderr' (đã khai báo) để tránh ReferenceError
                 log.alert('TTS Service Error', `Exit code: ${code}. Details: ${stderr}`);
                 reject(new Error(`TTS failed: ${stderr}`));
             }

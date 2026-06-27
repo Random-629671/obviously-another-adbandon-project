@@ -1,21 +1,8 @@
-/**
- * Lớp trừu tượng BaseProvider làm hợp đồng (Interface) cho các API Provider.
- * Chứa các phương thức helper chia sẻ tài nguyên và xử lý stream/dữ liệu OpenAI/Gemini.
- */
 class BaseProvider {
-    /**
-     * Khởi tạo kết nối API và tạo System Instruction dựa trên Persona
-     */
     async init(config, state, toolList) {
         throw new Error("init() must be implemented by the provider class");
     }
 
-    /**
-     * Gửi tin nhắn và nhận phản hồi cấu trúc hoặc dạng stream thô
-     * @param {Array} prompt - Danh sách các prompt turns
-     * @param {Array} historyTurns - Danh sách lịch sử chat
-     * @param {Function} onChunk - Callback để gửi dữ liệu stream về UI
-     */
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
         throw new Error("sendMessage() must be implemented by the provider class");
     }
@@ -36,7 +23,22 @@ class BaseProvider {
         return "";
     }
 
-    // --- REFACTORED SHARED LOGIC ---
+    // --- SHARED UTILS & HELPER LOGIC ---
+
+    cleanAndParseJSON(rawText) {
+        if (!rawText) return null;
+        let cleaned = rawText.trim();
+        if (cleaned.startsWith("```json")) {
+            cleaned = cleaned.slice(7);
+        } else if (cleaned.startsWith("```")) {
+            cleaned = cleaned.slice(3);
+        }
+        if (cleaned.endsWith("```")) {
+            cleaned = cleaned.slice(0, -3);
+        }
+        cleaned = cleaned.trim();
+        return JSON.parse(cleaned);
+    }
 
     getNestedValue(obj, pathStr) {
         if (!pathStr) return "";
@@ -69,12 +71,25 @@ class BaseProvider {
             }
 
             const parts = [];
-            if (turn.attachment && turn.attachment.data && isMultimodal) {
-                parts.push({
-                    type: "image_url",
-                    image_url: { url: `data:${turn.attachment.mimeType || "image/jpeg"};base64,${turn.attachment.data}` }
-                });
+            
+            // XỬ LÝ MẢNG ATTACHMENTS MỚI CHUẨN ĐA PHƯƠNG TIỆN
+            const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
+            if (turnAttachments && turnAttachments.length > 0) {
+                for (const att of turnAttachments) {
+                    if (att.type === 'image' && isMultimodal && att.data) {
+                        parts.push({
+                            type: "image_url",
+                            image_url: { url: `data:${att.mimeType || "image/jpeg"};base64,${att.data}` }
+                        });
+                    } else if (att.type === 'text' && att.data) {
+                        parts.push({
+                            type: "text",
+                            text: `--- ATTACHED FILE: ${att.name || 'Unnamed Code'} ---\n${att.data}\n--- END OF ATTACHED FILE ---`
+                        });
+                    }
+                }
             }
+
             if (textContent) {
                 parts.push({ type: "text", text: textContent });
             }
@@ -122,13 +137,35 @@ class BaseProvider {
         });
     }
 
-    /**
-     * Tiêu chuẩn hóa xử lý luồng stream Server-Sent Events (SSE) cho OpenAI/Nvidia NIM
-     * Hỗ trợ tự động bóc tách reasoning_content thô
-     */
     async parseSSE(response, onChunk) {
         const body = response.body;
-        if (!body) return;
+        if (!body) return [];
+        const chunks = []; // Mảng tích lũy dữ liệu thô phục vụ in log debug
+
+        const processLine = (line) => {
+            const cleaned = line.trim();
+            if (!cleaned) return;
+            if (cleaned === "data: [DONE]") return;
+            if (cleaned.startsWith("data: ")) {
+                try {
+                    const rawJson = cleaned.slice(6);
+                    const json = JSON.parse(rawJson);
+                    chunks.push(json); // Lưu trữ chunk JSON thô vào danh sách
+                    
+                    const delta = json.choices?.[0]?.delta;
+                    const content = delta?.content || "";
+                    const reasoning = delta?.reasoning_content || "";
+                    
+                    if (reasoning) {
+                        onChunk(reasoning, true);
+                    } else if (content) {
+                        onChunk(content, false);
+                    }
+                } catch (e) {
+                    // Bỏ qua lỗi cú pháp JSON dở dang
+                }
+            }
+        };
 
         if (typeof body.getReader === "function") {
             const reader = body.getReader();
@@ -136,63 +173,39 @@ class BaseProvider {
             let buffer = "";
             while (true) {
                 const { value, done } = await reader.read();
-                if (done) break;
+                if (done) {
+                    if (buffer.trim()) {
+                        processLine(buffer);
+                    }
+                    break;
+                }
                 buffer += decoder.decode(value, { stream: true });
                 let lines = buffer.split("\n");
                 buffer = lines.pop();
                 for (const line of lines) {
-                    const cleaned = line.trim();
-                    if (!cleaned) continue;
-                    if (cleaned === "data: [DONE]") continue;
-                    if (cleaned.startsWith("data: ")) {
-                        try {
-                            const json = JSON.parse(cleaned.slice(6));
-                            const delta = json.choices?.[0]?.delta;
-                            const content = delta?.content || "";
-                            const reasoning = delta?.reasoning_content || "";
-                            
-                            // Phân luồng dữ liệu thô: reasoning (isThought=true) vs text thường (isThought=false)
-                            if (reasoning) {
-                                onChunk(reasoning, true);
-                            } else if (content) {
-                                onChunk(content, false);
-                            }
-                        } catch (e) {}
-                    }
+                    processLine(line);
                 }
             }
         } else if (typeof body.on === "function") {
-            return new Promise((resolve) => {
+            await new Promise((resolve) => {
                 let buffer = "";
                 body.on("data", (chunk) => {
                     buffer += chunk.toString("utf8");
                     let lines = buffer.split("\n");
                     buffer = lines.pop();
                     for (const line of lines) {
-                        const cleaned = line.trim();
-                        if (!cleaned) continue;
-                        if (cleaned === "data: [DONE]") continue;
-                        if (cleaned.startsWith("data: ")) {
-                            try {
-                                const json = JSON.parse(cleaned.slice(6));
-                                const delta = json.choices?.[0]?.delta;
-                                const content = delta?.content || "";
-                                const reasoning = delta?.reasoning_content || "";
-
-                                if (reasoning) {
-                                    onChunk(reasoning, true);
-                                } else if (content) {
-                                    onChunk(content, false);
-                                }
-                            } catch (e) {}
-                        }
+                        processLine(line);
                     }
                 });
                 body.on("end", () => {
+                    if (buffer.trim()) {
+                        processLine(buffer);
+                    }
                     resolve();
                 });
             });
         }
+        return chunks; // Trả về danh sách chứa toàn bộ các chunk thô
     }
 }
 

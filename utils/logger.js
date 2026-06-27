@@ -1,4 +1,3 @@
-// File: utils/logger.js
 const fs = require("fs");
 const path = require("path");
 
@@ -10,6 +9,60 @@ fs.mkdirSync(logDir, { recursive: true });
 const logFileName = path.join(logDir, `logs_${formattedDate}_${formattedTime}.log`);
 
 let sendLogToUI = null;
+
+function sanitizeLogData(val) {
+    if (val === null || val === undefined) return val;
+    if (val instanceof Error) return val; // Bảo vệ thực thể Error không bị parse rỗng cấu trúc
+    
+    if (typeof val === 'string') {
+        if (val.length > 500 && !val.includes(' ')) {
+            if (val.startsWith('data:') || /^[A-Za-z0-9+/=]+$/.test(val.substring(0, 100))) {
+                return `[Base64 Data Truncated, Length: ${val.length}]`;
+            }
+        }
+        return val;
+    }
+    
+    if (Array.isArray(val)) {
+        return val.map(sanitizeLogData);
+    }
+    
+    if (typeof val === 'object') {
+        const copy = {};
+        for (const key in val) {
+            if (Object.prototype.hasOwnProperty.call(val, key)) {
+                if (key === 'data' && typeof val[key] === 'string' && val[key].length > 500) {
+                    copy[key] = `[Base64 Data Truncated, Length: ${val[key].length}]`;
+                } else {
+                    copy[key] = sanitizeLogData(val[key]);
+                }
+            }
+        }
+        return copy;
+    }
+    
+    return val;
+}
+
+function formatData(data) {
+    const cleanData = sanitizeLogData(data);
+    switch (true) {
+        case cleanData instanceof Error:
+            return `${cleanData.stack}`;
+        case cleanData instanceof Map:
+            return JSON.stringify(Array.from(cleanData.entries()), null, 2);
+        case typeof cleanData === 'function':
+            return `[Function: ${cleanData.name || 'anonymous'}]`;
+        case typeof cleanData === 'string':
+            return cleanData;
+        default:
+            try {
+                return JSON.stringify(cleanData, null, 2);
+            } catch (e) {
+                return `[Unserializable Object: ${e.message}]`;
+            }
+    }
+}
 
 function info(title, data) {
     logging(title, data, 1, "INFO");
@@ -24,8 +77,9 @@ function alert(title, data) {
 }
 
 function debug(title, data) {
+    const cleanTitle = typeof title === 'string' ? sanitizeLogData(title) : title;
     const dataFormatted = formatData(data);
-    const titlePart = (title !== null && title !== undefined) ? title : "Debug below";
+    const titlePart = (cleanTitle !== null && cleanTitle !== undefined) ? cleanTitle : "Debug below";
     const logMessageLine = `[${new Date().toLocaleTimeString()}] DBUG | ${titlePart}`;
     const invalid = ["", null, undefined, "null", "undefined"];
     const logMsg = logMessageLine + (!invalid.includes(dataFormatted) ? "\nData: " + dataFormatted : "");
@@ -37,28 +91,10 @@ function debug(title, data) {
     });
 }
 
-function formatData(data) {
-    switch (true) {
-        case data instanceof Error:
-            return `${data.stack}`;
-        case data instanceof Map:
-            return JSON.stringify(Array.from(data.entries()), null, 2);
-        case typeof data === 'function':
-            return `[Function: ${data.name || 'anonymous'}]`;
-        case typeof data === 'string':
-            return data;
-        default:
-            try {
-                return JSON.stringify(data, null, 2);
-            } catch (e) {
-                return `[Unserializable Object: ${e.message}]`;
-            }
-    }
-}
-
 function logging(title, data, color, type) {
+    const cleanTitle = typeof title === 'string' ? sanitizeLogData(title) : title;
     const dataFormatted = formatData(data);
-    const titlePart = (title !== null && title !== undefined) ? title : "Data below";
+    const titlePart = (cleanTitle !== null && cleanTitle !== undefined) ? cleanTitle : "Data below";
     const logMessageLine = `[${new Date().toLocaleTimeString()}] ${type} | ${titlePart}`;
     const invalid = ["", null, undefined, "null", "undefined"];
     const logMsg = logMessageLine + (!invalid.includes(dataFormatted) ? "\nData: " + dataFormatted : "");
@@ -72,15 +108,16 @@ function logging(title, data, color, type) {
     console.log(logMsg);
 
     if (sendLogToUI) sendLogToUI(logMsg + "\n");
+}
 
-    // Dọn dẹp log cũ
+function cleanOldLogs() {
     try {
-        fs.readdir(path.join(__dirname, "..", "data", "logs"), (err, files) => {
+        fs.readdir(logDir, (err, files) => {
             if (err) return;
             const logFiles = files
                 .filter((file) => file.endsWith(".log"))
                 .map((file) => {
-                    const fullPath = path.join(__dirname, "..", "data", "logs", file);
+                    const fullPath = path.join(logDir, file);
                     try {
                         const stats = fs.statSync(fullPath);
                         return { name: file, time: stats.mtime.getTime() };
@@ -95,7 +132,7 @@ function logging(title, data, color, type) {
                 logFiles
                     .slice(0, logFiles.length - 10)
                     .forEach((file) =>
-                        fs.unlink(path.join(__dirname, "..", "data", "logs", file.name), () => { })
+                        fs.unlink(path.join(logDir, file.name), () => { })
                     );
             }
         });
@@ -108,7 +145,10 @@ module.exports = {
     info,
     warn,
     alert,
-    debug, // Xuất bản hàm mới
-    initLogger: (uiSender) => { sendLogToUI = uiSender; },
+    debug,
+    initLogger: (uiSender) => { 
+        sendLogToUI = uiSender; 
+        cleanOldLogs();
+    },
     getLogFilePath: () => logFileName
 };

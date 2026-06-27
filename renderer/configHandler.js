@@ -1,6 +1,7 @@
+// File: renderer/configHandler.js
 import { UIElements } from './uiMng.js';
 
-let isInitialized = false; // Prevents re-attaching event listeners
+let isInitialized = false;
 
 async function loadConfigFilesDropdown() {
     const files = await window.electronAPI.getConfigFiles();
@@ -11,10 +12,58 @@ async function loadConfigFilesDropdown() {
         option.textContent = file;
         UIElements.configDropdown.appendChild(option);
     });
-    // Automatically display the first file's content
     if (files.length > 0) {
         displayConfigContent(files[0]);
     }
+}
+
+// ĐỆ QUY HIỂN THỊ TRƯỜNG DỮ LIỆU CON LỒNG NHAU TRÊN CẤU HÌNH FILE CONFIG
+function renderRecursiveConfigFields(obj, container, path = []) {
+    Object.keys(obj).forEach(key => {
+        const val = obj[key];
+        const currentPath = path.concat(key);
+
+        if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+            const parentLabel = document.createElement('span');
+            parentLabel.className = 'nested-label';
+            parentLabel.textContent = key.replace(/_/g, ' ');
+            container.appendChild(parentLabel);
+
+            const nestedDiv = document.createElement('div');
+            nestedDiv.className = 'nested-container';
+            
+            container.appendChild(nestedDiv);
+            renderRecursiveConfigFields(val, nestedDiv, currentPath);
+        } else {
+            const fieldContainer = document.createElement('div');
+            fieldContainer.className = 'config-field';
+
+            const keyLabel = document.createElement('label');
+            keyLabel.className = 'config-key';
+            keyLabel.textContent = key.replace(/_/g, ' ');
+
+            let input;
+            if (Array.isArray(val)) {
+                input = document.createElement('textarea');
+                input.value = JSON.stringify(val, null, 2);
+                input.rows = 3;
+            } else if (typeof val === 'boolean') {
+                input = document.createElement('input');
+                input.type = 'checkbox';
+                input.checked = val;
+            } else {
+                input = document.createElement('input');
+                input.type = 'text';
+                input.value = val !== undefined ? val : '';
+            }
+            input.className = 'config-value-input';
+            input.dataset.keyPath = JSON.stringify(currentPath);
+
+            fieldContainer.appendChild(keyLabel);
+            fieldContainer.appendChild(input);
+            container.appendChild(fieldContainer);
+        }
+    });
 }
 
 async function displayConfigContent(filename) {
@@ -27,36 +76,7 @@ async function displayConfigContent(filename) {
         return;
     }
 
-    // Dynamically create form fields based on JSON content
-    for (const key in data) {
-        const fieldContainer = document.createElement('div');
-        fieldContainer.className = 'config-field';
-
-        const keyLabel = document.createElement('label');
-        keyLabel.className = 'config-key';
-        keyLabel.textContent = key.replace(/_/g, ' '); // Make keys more readable
-        keyLabel.htmlFor = `config-val-${key}`;
-
-        let input;
-        const value = data[key];
-
-        if (Array.isArray(value) || typeof value === 'object') {
-            input = document.createElement('textarea');
-            input.value = JSON.stringify(value, null, 2); // Pretty-print JSON
-            input.rows = 5;
-        } else {
-            input = document.createElement('input');
-            input.type = 'text';
-            input.value = value;
-        }
-        input.className = 'config-value-input';
-        input.id = `config-val-${key}`;
-        input.dataset.key = key; // Store original key for saving
-
-        fieldContainer.appendChild(keyLabel);
-        fieldContainer.appendChild(input);
-        UIElements.configView.appendChild(fieldContainer);
-    }
+    renderRecursiveConfigFields(data, UIElements.configView);
 }
 
 async function saveChanges() {
@@ -67,17 +87,23 @@ async function saveChanges() {
     const data = {};
 
     inputs.forEach(input => {
-        const key = input.dataset.key;
+        const keyPath = JSON.parse(input.dataset.keyPath);
         let value = input.value;
-        try {
-            // Attempt to parse textareas back into JSON objects/arrays
-            if (input.tagName.toLowerCase() === 'textarea') {
+        
+        if (input.type === 'checkbox') {
+            value = input.checked;
+        } else if (input.tagName.toLowerCase() === 'textarea') {
+            try {
                 value = JSON.parse(value);
+            } catch (e) {}
+        } else {
+            // Check if string can be numeric
+            if (value !== "" && !isNaN(value)) {
+                value = Number(value);
             }
-        } catch (e) {
-            console.warn(`Could not parse JSON for key "${key}", saving as string.`);
         }
-        data[key] = value;
+        
+        setNestedValue(data, keyPath, value);
     });
 
     UIElements.configSaveButton.textContent = 'Saving...';
@@ -88,13 +114,21 @@ async function saveChanges() {
     } else {
         UIElements.configSaveButton.textContent = 'Save Failed!';
     }
-    // Reset button text after 2 seconds
     setTimeout(() => { UIElements.configSaveButton.textContent = 'Save Changes'; }, 2000);
 }
 
-// This function is called when the config tab is first clicked
+function setNestedValue(obj, path, value) {
+    let current = obj;
+    for (let i = 0; i < path.length - 1; i++) {
+        const part = path[i];
+        if (!current[part]) current[part] = {};
+        current = current[part];
+    }
+    current[path[path.length - 1]] = value;
+}
+
 export function initConfig() {
-    if (isInitialized) return; // Only run once
+    if (isInitialized) return;
 
     loadConfigFilesDropdown();
 

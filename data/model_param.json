@@ -1,12 +1,13 @@
 {
   "minimaxai/minimax-m3": {
+    "provider": "nvidia",
     "capacity": {
       "isNativeTools": true,
       "isMultimodal": true,
       "reasoningPath": "choices.0.message.reasoning_content"
     },
     "params": {
-      "temperature": 1.0,
+      "temperature": 1,
       "top_p": 0.95,
       "top_k": 40,
       "max_tokens": 16384,
@@ -16,25 +17,39 @@
     }
   },
   "gemma-4-31b-it": {
+    "provider": "gemini",
     "capacity": {
       "isNativeTools": true,
       "isMultimodal": true,
       "reasoningPath": "candidates.0.groundingMetadata"
     },
     "params": {
-      "temperature": 1.0,
+      "temperature": 1,
       "max_tokens": 4096
     }
   },
   "gpt-4o": {
+    "provider": "openai",
     "capacity": {
       "isNativeTools": true,
       "isMultimodal": true,
       "reasoningPath": ""
     },
     "params": {
-      "temperature": 1.0,
+      "temperature": 1,
       "max_tokens": 4096
+    }
+  },
+  "gemini-2.5-flash": {
+    "provider": "gemini",
+    "capacity": {
+      "isNativeTools": true,
+      "isMultimodal": true,
+      "reasoningPath": ""
+    },
+    "params": {
+      "temperature": 1,
+      "max_tokens": 65536
     }
   }
 }

@@ -7,7 +7,10 @@ export async function initRightPane() {
     const paramsContainer = document.getElementById('right-pane-parameters-container');
     const saveButton = document.getElementById('right-pane-save-button');
 
-    // 1. Tải cấu hình thời gian thực từ API IPC Electron
+    const addParamBtn = document.getElementById('add-custom-param-button');
+    const addParamForm = document.getElementById('add-param-form');
+    const confirmAddParamBtn = document.getElementById('confirm-add-param-button');
+
     modelParamsData = await window.electronAPI.getConfigFile('model_param.json');
     configData = await window.electronAPI.getConfig();
 
@@ -16,15 +19,38 @@ export async function initRightPane() {
         return;
     }
 
-    // Gán dữ liệu cho Provider
+    addParamBtn.addEventListener('click', () => {
+        addParamForm.classList.toggle('active');
+    });
+
+    confirmAddParamBtn.addEventListener('click', () => {
+        const selectedModel = modelSelect.value;
+        const key = document.getElementById('new-param-key').value.trim();
+        const type = document.getElementById('new-param-type').value;
+
+        if (!key || !selectedModel) return;
+
+        let defaultValue = "";
+        if (type === "number") defaultValue = 1.0;
+        else if (type === "boolean") defaultValue = false;
+        else if (type === "object") defaultValue = {}; 
+
+        if (!modelParamsData[selectedModel].params) {
+            modelParamsData[selectedModel].params = {};
+        }
+
+        modelParamsData[selectedModel].params[key] = defaultValue;
+        document.getElementById('new-param-key').value = '';
+        addParamForm.classList.remove('active');
+        renderParamsAndCapacities(selectedModel);
+    });
+
     if (configData && configData.provider) {
         providerSelect.value = configData.provider;
     }
 
-    // 2. Điền dữ liệu vào dropdown Models dựa theo các khoá trong model_param.json
-    populateModelDropdown();
+    populateModelDropdown(providerSelect.value);
 
-    // Xác định Model đang chạy hiện tại
     let activeModel = '';
     if (configData && configData.provider && configData.apis && configData.apis[configData.provider]) {
         activeModel = configData.apis[configData.provider].model;
@@ -36,27 +62,18 @@ export async function initRightPane() {
         activeModel = modelSelect.value;
     }
 
-    // 3. Kết xuất tham số cấu hình của Model tương ứng lên giao diện
     renderParamsAndCapacities(activeModel);
 
-    // Bắt sự kiện khi đổi Provider
     providerSelect.addEventListener('change', () => {
         const selectedProvider = providerSelect.value;
-        if (configData && configData.apis && configData.apis[selectedProvider]) {
-            const provModel = configData.apis[selectedProvider].model;
-            if (modelParamsData[provModel]) {
-                modelSelect.value = provModel;
-                renderParamsAndCapacities(provModel);
-            }
-        }
+        populateModelDropdown(selectedProvider);
+        renderParamsAndCapacities(modelSelect.value);
     });
 
-    // Bắt sự kiện đổi Model
     modelSelect.addEventListener('change', () => {
         renderParamsAndCapacities(modelSelect.value);
     });
 
-    // 4. Lưu lại thông số cấu hình của cả hai file: config.json và model_param.json
     saveButton.addEventListener('click', async () => {
         const selectedModel = modelSelect.value;
         const selectedProvider = providerSelect.value;
@@ -64,26 +81,23 @@ export async function initRightPane() {
 
         if (!modelConfig) return;
 
-        // Lưu giữ lại các tham số đã nhập
+        modelConfig.params = {};
+
         const paramInputs = paramsContainer.querySelectorAll('.param-input');
         paramInputs.forEach(input => {
-            const key = input.dataset.key;
+            const keyPath = JSON.parse(input.dataset.keyPath);
             let val = input.value;
             if (input.type === 'number') {
                 val = parseFloat(val);
             } else if (input.type === 'checkbox') {
                 val = input.checked;
             } else if (input.tagName.toLowerCase() === 'textarea') {
-                try {
-                    val = JSON.parse(val);
-                } catch (e) {
-                    // Giữ dạng chuỗi nếu không parse được json
-                }
+                try { val = JSON.parse(val); } catch (e) {}
             }
-            modelConfig.params[key] = val;
+
+            setNestedValue(modelConfig.params, keyPath, val);
         });
 
-        // Lưu giữ năng lực (capacity)
         const capacityInputs = paramsContainer.querySelectorAll('.capacity-input');
         capacityInputs.forEach(input => {
             const key = input.dataset.key;
@@ -96,13 +110,11 @@ export async function initRightPane() {
 
         saveButton.textContent = 'Applying...';
 
-        // Ghi lại cấu hình model_param.json
         const resModel = await window.electronAPI.saveConfigFile({
             filename: 'model_param.json',
             data: modelParamsData
         });
 
-        // Cập nhật cấu hình config.json (đổi provider chính và model của provider đó)
         if (configData) {
             configData.provider = selectedProvider;
             if (!configData.apis) configData.apis = {};
@@ -123,13 +135,83 @@ export async function initRightPane() {
         setTimeout(() => { saveButton.textContent = 'Apply Model Settings'; }, 2000);
     });
 
-    function populateModelDropdown() {
+    function populateModelDropdown(provider) {
         modelSelect.innerHTML = '';
         Object.keys(modelParamsData).forEach(modelName => {
-            const opt = document.createElement('option');
-            opt.value = modelName;
-            opt.textContent = modelName;
-            modelSelect.appendChild(opt);
+            const mProvider = modelParamsData[modelName].provider || "";
+            if (mProvider.toLowerCase() === provider.toLowerCase()) {
+                const opt = document.createElement('option');
+                opt.value = modelName;
+                opt.textContent = modelName;
+                modelSelect.appendChild(opt);
+            }
+        });
+    }
+
+    function renderRecursiveFields(obj, container, path = []) {
+        Object.keys(obj).forEach(key => {
+            const val = obj[key];
+            const currentPath = path.concat(key);
+
+            if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+                // Nếu đối tượng là rỗng (JSON rỗng), cho phép render Textarea nhập JSON thô trực quan
+                if (Object.keys(val).length === 0) {
+                    const group = document.createElement('div');
+                    group.className = 'param-group';
+
+                    const label = document.createElement('label');
+                    label.textContent = `${key} (JSON Object)`;
+
+                    const textarea = document.createElement('textarea');
+                    textarea.className = 'param-input';
+                    textarea.value = '{}';
+                    textarea.rows = 3;
+                    textarea.dataset.keyPath = JSON.stringify(currentPath);
+
+                    group.appendChild(label);
+                    group.appendChild(textarea);
+                    container.appendChild(group);
+                } else {
+                    const parentLabel = document.createElement('span');
+                    parentLabel.className = 'nested-label';
+                    parentLabel.textContent = key;
+                    container.appendChild(parentLabel);
+
+                    const nestedDiv = document.createElement('div');
+                    nestedDiv.className = 'nested-container';
+                    
+                    container.appendChild(nestedDiv);
+                    renderRecursiveFields(val, nestedDiv, currentPath);
+                }
+            } else {
+                const group = document.createElement('div');
+                group.className = 'param-group';
+
+                const label = document.createElement('label');
+                label.textContent = key;
+
+                let input;
+                if (typeof val === 'number') {
+                    input = document.createElement('input');
+                    input.type = 'number';
+                    input.step = key.includes('temp') || key.includes('p') ? '0.05' : '1';
+                    input.value = val;
+                } else if (typeof val === 'boolean') {
+                    input = document.createElement('input');
+                    input.type = 'checkbox';
+                    input.checked = val;
+                } else {
+                    input = document.createElement('input');
+                    input.type = 'text';
+                    input.value = val || '';
+                }
+                input.className = 'param-input';
+                input.dataset.keyPath = JSON.stringify(currentPath);
+
+                group.appendChild(label);
+                group.appendChild(input);
+                container.appendChild(group);
+            }
         });
     }
 
@@ -138,23 +220,23 @@ export async function initRightPane() {
         const modelConfig = modelParamsData[modelName];
 
         if (!modelConfig) {
-            paramsContainer.innerHTML = '<div style="color: #949ba4;">No parameters schema found.</div>';
-            toggleMultimodalInterface(false);
+            paramsContainer.innerHTML = '<div style="color: #949ba4;">No parameters found.</div>';
             return;
         }
 
-        // Tự động kiểm tra tính multimodal để mở nút đính kèm tập tin ở khung Chat
         const isMultimodal = !!modelConfig.capacity?.isMultimodal;
-        toggleMultimodalInterface(isMultimodal);
+        const mmInput = document.getElementById('multimodal-input-container');
+        if (mmInput) mmInput.style.display = isMultimodal ? 'block' : 'none';
 
-        // KẾT XUẤT PHẦN CAPACITY
         const capTitle = document.createElement('h5');
-        capTitle.textContent = "Năng lực (Capacities)";
+        capTitle.textContent = "Capacities";
         capTitle.style.margin = "10px 0 5px 0";
         paramsContainer.appendChild(capTitle);
 
         if (modelConfig.capacity) {
             Object.keys(modelConfig.capacity).forEach(key => {
+                if (key === 'reasoningPath') return;
+
                 const val = modelConfig.capacity[key];
                 const group = document.createElement('div');
                 group.className = 'param-group';
@@ -181,54 +263,23 @@ export async function initRightPane() {
             });
         }
 
-        // KẾT XUẤT PHẦN PARAMS THỰC TẾ
         const paramTitle = document.createElement('h5');
-        paramTitle.textContent = "Thông số (Params)";
+        paramTitle.textContent = "Live Parameters";
         paramTitle.style.margin = "15px 0 5px 0";
         paramsContainer.appendChild(paramTitle);
 
         if (modelConfig.params) {
-            Object.keys(modelConfig.params).forEach(key => {
-                const val = modelConfig.params[key];
-                const group = document.createElement('div');
-                group.className = 'param-group';
-
-                const label = document.createElement('label');
-                label.textContent = key;
-
-                let input;
-                if (typeof val === 'number') {
-                    input = document.createElement('input');
-                    input.type = 'number';
-                    input.step = key.includes('temp') || key.includes('p') ? '0.05' : '1';
-                    input.value = val;
-                } else if (typeof val === 'boolean') {
-                    input = document.createElement('input');
-                    input.type = 'checkbox';
-                    input.checked = val;
-                } else if (typeof val === 'object' && val !== null) {
-                    input = document.createElement('textarea');
-                    input.value = JSON.stringify(val, null, 2);
-                    input.rows = 3;
-                } else {
-                    input = document.createElement('input');
-                    input.type = 'text';
-                    input.value = val || '';
-                }
-                input.className = 'param-input';
-                input.dataset.key = key;
-
-                group.appendChild(label);
-                group.appendChild(input);
-                paramsContainer.appendChild(group);
-            });
+            renderRecursiveFields(modelConfig.params, paramsContainer);
         }
     }
 
-    function toggleMultimodalInterface(enable) {
-        const container = document.getElementById('multimodal-input-container');
-        if (container) {
-            container.style.display = enable ? 'block' : 'none';
+    function setNestedValue(obj, path, value) {
+        let current = obj;
+        for (let i = 0; i < path.length - 1; i++) {
+            const part = path[i];
+            if (!current[part]) current[part] = {};
+            current = current[part];
         }
+        current[path[path.length - 1]] = value;
     }
 }

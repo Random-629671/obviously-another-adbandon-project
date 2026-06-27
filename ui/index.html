@@ -12,6 +12,10 @@
         <nav class="sidebar">
             <div class="sidebar-header">
                 <button id="new-chat-button" class="sidebar-button primary">＋ New Chat</button>
+                <div class="folder-creator">
+                    <input type="text" id="new-folder-input" placeholder="New folder name...">
+                    <button id="create-folder-button">＋ Folder</button>
+                </div>
             </div>
             
             <div class="sidebar-history-container">
@@ -29,24 +33,31 @@
         <main class="main-content">
             <!-- Chat Tab -->
             <div id="chat" class="tab-content active">
-                <div class="chat-window"></div>
-                <div class="chat-input-area">
-                    <button id="record-button" class="stt-button">🎤</button>
-                    <button id="stop-record-button" class="stt-button" style="display: none;">■</button>
-                    
-                    <!-- Nút tải ảnh đính kèm (chỉ hiện khi model hỗ trợ Multimodal) -->
-                    <div id="multimodal-input-container" style="display: none; margin-right: 10px;">
-                        <input type="file" id="media-attachment-input" accept="image/*" style="display: none;">
-                        <button id="attach-media-button" class="stt-button">📎</button>
-                    </div>
-
-                    <input type="text" id="chat-input" placeholder="Type your message here...">
-                    <button id="send-button">➤</button>
+                <!-- Chat Top Bar -->
+                <div id="chat-top-bar">
+                    <span id="active-chat-title">New Conversation</span>
+                    <span id="token-count">0 tokens</span>
                 </div>
-                <!-- Vùng hiển thị xem trước ảnh đính kèm -->
-                <div id="media-preview-container" style="display: none;">
-                    <img id="media-preview-img" src="">
-                    <button id="remove-media-button">❌ Remove</button>
+
+                <div class="chat-window"></div>
+                
+                <div class="chat-input-wrap">
+                    <!-- Vùng hiển thị xem trước đính kèm nằm NGAY TRÊN input box -->
+                    <div id="media-preview-container" style="display: none;"></div>
+
+                    <div class="chat-input-area">
+                        <button id="record-button" class="stt-button">🎤</button>
+                        <button id="stop-record-button" class="stt-button" style="display: none;">■</button>
+                        
+                        <!-- Nút tải đính kèm đồng kích cỡ và căn lề phẳng -->
+                        <div id="multimodal-input-container" style="display: none;">
+                            <input type="file" id="media-attachment-input" accept="image/*" style="display: none;">
+                            <button id="attach-media-button" class="stt-button">📎</button>
+                        </div>
+
+                        <textarea id="chat-input" rows="1" placeholder="Type your message or drag-drop files here..."></textarea>
+                        <button id="send-button">➤</button>
+                    </div>
                 </div>
             </div>
 
@@ -82,7 +93,22 @@
 
             <hr class="pane-divider">
             
-            <h4>Live Parameters</h4>
+            <div class="parameter-header">
+                <h4>Live Parameters</h4>
+                <button id="add-custom-param-button" class="param-action-btn">＋ Add Param</button>
+            </div>
+            
+            <div id="add-param-form" class="hidden-form">
+                <input type="text" id="new-param-key" placeholder="Parameter key...">
+                <select id="new-param-type">
+                    <option value="string">String</option>
+                    <option value="number">Number</option>
+                    <option value="boolean">Boolean</option>
+                    <option value="object">Object (JSON)</option>
+                </select>
+                <button id="confirm-add-param-button">Add</button>
+            </div>
+
             <div id="right-pane-parameters-container">
                 <!-- Sẽ kết xuất động theo JSON -->
             </div>

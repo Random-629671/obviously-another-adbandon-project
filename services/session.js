@@ -15,17 +15,16 @@ class Session {
     async init(filename) {
         try {
             await fileManager.initSessionHistory(this.sessionId, {}, "", filename);
-            log.info("Banana")
         } catch (e) {
             log.alert("Failed to init the session", e);
         }
     }
 
-    async addTurn(role, text, isThought = false, attachment = {}) {
+    async addTurn(role, text, isThought = false, attachments = []) {
         await this.isInited;
 
         const turn = {
-            attachment, text, role, createTime: new Date().toISOString(), isThought
+            attachments, text, role, createTime: new Date().toISOString(), isThought
         }
 
         this.turns.push(turn);
@@ -33,7 +32,7 @@ class Session {
         try {
             await fileManager.appendTurnToSession(this.sessionId, turn);
         } catch (e) {
-            log.alert("Error add turn", e);
+            log.alert("Error adding turn to session:", e);
         }
     }
 

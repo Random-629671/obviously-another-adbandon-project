@@ -31,6 +31,9 @@ function registerIpcHandlers(mainWindow) {
     proactiveMessageSingal();
     
     ipcMain.on('send-message', async (event, userMessage) => {
+        // Tối ưu hóa log payload: loại bỏ template literal stringify trực tiếp chuỗi Base64 dài
+        log.debug("IPC 'send-message' payload:", userMessage);
+        
         if (!userMessage || (typeof userMessage === 'string' && !userMessage.trim())) {
             mainWindow.webContents.send('bot-response', { type: 'bot', message: "I didn't catch that. Could you please repeat?" });
             return;
@@ -48,14 +51,33 @@ function registerIpcHandlers(mainWindow) {
         isUserSent = true;
     });
 
-    ipcMain.handle('get-history', () => fileManager.readGlobalHistory());
-    ipcMain.handle('get-config-files', () => fileManager.getConfigFiles());
-    ipcMain.handle('get-config-file', (event, filename) => fileManager.readConfigFile(filename));
-    ipcMain.handle('save-config-file', (event, { filename, data }) => fileManager.writeConfigFile(filename, data));
+    ipcMain.handle('get-history', () => {
+        log.debug("IPC invoke 'get-history'");
+        return fileManager.readGlobalHistory();
+    });
+
+    ipcMain.handle('get-config-files', () => {
+        log.debug("IPC invoke 'get-config-files'");
+        return fileManager.getConfigFiles();
+    });
+
+    ipcMain.handle('get-config-file', (event, filename) => {
+        log.debug(`IPC invoke 'get-config-file' for: ${filename}`);
+        return fileManager.readConfigFile(filename);
+    });
+
+    ipcMain.handle('save-config-file', (event, { filename, data }) => {
+        log.debug(`IPC invoke 'save-config-file' for: ${filename}`);
+        return fileManager.writeConfigFile(filename, data);
+    });
     
-    ipcMain.handle('get-history-sessions', () => fileManager.getHistorySessions());
+    ipcMain.handle('get-history-sessions', () => {
+        log.debug("IPC invoke 'get-history-sessions'");
+        return fileManager.getHistorySessions();
+    });
     
     ipcMain.handle('load-history-session', async (event, filename) => {
+        log.debug(`IPC invoke 'load-history-session' for: ${filename}`);
         const sessionData = await fileManager.readHistorySession(filename);
         if (sessionData) {
             const parts = filename.replace('.json', '').split('_');
@@ -65,14 +87,39 @@ function registerIpcHandlers(mainWindow) {
         return sessionData;
     });
 
-    ipcMain.handle('new-chat-session', () => {
-        chatbotService.setActiveSession(null, null, null);
-        return { success: true };
+    ipcMain.handle('new-chat-session', async () => {
+        log.debug("IPC invoke 'new-chat-session' initiated physically");
+        const res = await chatbotService.createNewSession();
+        return { success: true, filename: res.filename };
     });
 
-    ipcMain.handle('get-config', () => fileManager.readConfig());
+    ipcMain.handle('get-history-index', () => {
+        log.debug("IPC invoke 'get-history-index'");
+        return fileManager.getHistoryIndex();
+    });
+
+    ipcMain.handle('save-history-index', (event, index) => {
+        log.debug("IPC invoke 'save-history-index'");
+        return fileManager.saveHistoryIndex(index);
+    });
+
+    ipcMain.handle('rename-history-session', (event, { filename, newName }) => {
+        log.debug(`IPC invoke 'rename-history-session' for: ${filename} to ${newName}`);
+        return fileManager.renameHistorySession(filename, newName);
+    });
+
+    ipcMain.handle('delete-history-session', (event, filename) => {
+        log.debug(`IPC invoke 'delete-history-session' for: ${filename}`);
+        return fileManager.deleteHistorySession(filename);
+    });
+
+    ipcMain.handle('get-config', () => {
+        log.debug("IPC invoke 'get-config'");
+        return fileManager.readConfig();
+    });
 
     ipcMain.handle('get-log-content', async () => {
+        log.debug("IPC invoke 'get-log-content'");
         const logFilePath = log.getLogFilePath();
         try {
             return await fileManager.readFile(logFilePath, 'utf8');
@@ -83,13 +130,14 @@ function registerIpcHandlers(mainWindow) {
     });
 
     ipcMain.handle('synthesize-speech', async (event, segment) => {
+        log.debug(`IPC invoke 'synthesize-speech': ${JSON.stringify(segment)}`);
         const liveConfig = await fileManager.readConfig();
         if (liveConfig?.tts?.enabled === false) {
             log.info("TTS skipped - currently disabled in configuration.");
             return null;
         }
 
-        if (!segment || segment.message.trim() == '' || !segment.message) {
+        if (!segment || !segment.message || segment.message.trim() == '') {
             log.warn('Text is empty or undefined.');
             return null;
         }
@@ -110,6 +158,7 @@ function registerIpcHandlers(mainWindow) {
     });
 
     ipcMain.handle('transcribe-audio', async (event, audioBuffer) => {
+        log.debug("IPC invoke 'transcribe-audio'");
         const liveConfig = await fileManager.readConfig();
         if (liveConfig?.stt?.enabled === false) {
             log.warn("STT skipped - currently disabled in configuration.");
@@ -135,6 +184,42 @@ function registerIpcHandlers(mainWindow) {
                 await fs.remove(tempFilePath);
                 log.info('IPC Handler', `Cleaned up temporary audio file: ${tempFilePath}`);
             }
+        }
+    });
+
+    ipcMain.handle('delete-turn', async (event, { filename, index }) => {
+        log.debug(`IPC handle 'delete-turn' for ${filename} at index ${index}`);
+        return chatbotService.deleteTurn(filename, index);
+    });
+
+    ipcMain.handle('branch-session', async (event, { filename, index }) => {
+        log.debug(`IPC handle 'branch-session' for ${filename} at index ${index}`);
+        return chatbotService.branchSession(filename, index);
+    });
+
+    ipcMain.handle('rerun-turn', async (event, { filename, index }) => {
+        log.debug(`IPC handle 'rerun-turn' for ${filename} at index ${index}`);
+        return chatbotService.rerunTurn(filename, index);
+    });
+
+    ipcMain.handle('edit-turn', async (event, { filename, index, newText }) => {
+        log.debug(`IPC handle 'edit-turn' for ${filename} at index ${index}`);
+        return chatbotService.editTurn(filename, index, newText);
+    });
+
+    ipcMain.handle('get-active-session-token-count', () => {
+        log.debug("IPC invoke 'get-active-session-token-count'");
+        return chatbotService.getActiveSessionTokenCount();
+    });
+
+    ipcMain.handle('active-summarize', async () => {
+        log.info("Active summarize triggered manually.");
+        try {
+            await chatbotService.summarizeAndAnalyze();
+            return { success: true };
+        } catch (error) {
+            log.alert("Failed to execute active summarize", error);
+            return { success: false, error: error.message };
         }
     });
 }

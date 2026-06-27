@@ -1,74 +1,72 @@
-function getSystemInstruction(persona, historyLite, interestData, notebook, toolList, example, chatMode = "neuro") {
-    function toolIndex() {
-        if (toolList.length == 0 || !toolList) {
-            return "No tools are available.";
-        }
-
-        let toolIns = [];
-
-        function getProp(prop, required, indent) {
-            let lines = [];
-
-            for (const param in prop) {
-                const detail = prop[param];
-                const requiredTag = required.includes(param) ? "(required)" : "(optional)";
-                let des = detail.description || '';
-
-                if (detail.enum) {
-                    des += ` (Must be one of: ${detail.enum.join(', ')})`;
-                }
-
-                lines.push(" ".padStart(indent) + `- \'${param}\' [${detail.type}] ${requiredTag}: ${des}`);
-                
-                if ((detail.type == "OBJECT" || detail.type == "ARRAY") && detail.properties) {
-                    const nestedReq = detail.required || [];
-                    const nestedLine = getProp(detail.properties, nestedReq, indent + 2);
-                    lines.push(nestedLine);
-                }
-            }
-
-            return lines.join("\n");
-        }
-
-        for (const tool of toolList) {
-            const calleg = tool.parameters ? tool.parameters.call ? "(" + tool.parameters.call + ")" : "" : "";
-            let name = tool.name + calleg;
-            toolIns.push(`Function name: ${name}`);
-            toolIns.push(`Description: ${tool.description}`);
-            toolIns.push("Parameters:");
-
-            if (!tool.parameters || !tool.parameters.properties) {
-                toolIns.push("  - None");
-            } else {
-                const prop = tool.parameters.properties;
-                const required = tool.parameters.required || [];
-                toolIns.push(getProp(prop, required, 2));
-            }
-
-            toolIns.push("-------------");
-        }
-
-        return toolIns.join("\n");
+function getToolIndex(toolList) {
+    if (!toolList || toolList.length === 0) {
+        return "No tools are available.";
     }
 
-    function emotionIndex() {
-        if (!persona.emotions || persona.emotions.length === 0) {
-            return "No emotions are available.";
+    let toolIns = [];
+
+    function getProp(prop, required, indent) {
+        let lines = [];
+        for (const param in prop) {
+            const detail = prop[param];
+            const requiredTag = required.includes(param) ? "(required)" : "(optional)";
+            let des = detail.description || '';
+
+            if (detail.enum) {
+                des += ` (Must be one of: ${detail.enum.join(', ')})`;
+            }
+
+            lines.push(" ".padStart(indent) + `- \'${param}\' [${detail.type}] ${requiredTag}: ${des}`);
+            
+            if ((detail.type == "OBJECT" || detail.type == "ARRAY") && detail.properties) {
+                const nestedReq = detail.required || [];
+                const nestedLine = getProp(detail.properties, nestedReq, indent + 2);
+                lines.push(nestedLine);
+            }
         }
-
-        let emotionIns = [];
-
-        for (const emotion in persona.emotions) {
-            emotionIns.push(`Emotion: ${emotion}`);
-            emotionIns.push(`Description: ${persona.emotions[emotion].description}`);
-            emotionIns.push(`Behavior: ${persona.emotions[emotion].behavior}`);
-            emotionIns.push("-------------");
-        }
-
-        return emotionIns.join("\n");
+        return lines.join("\n");
     }
 
-    const baseInstruction = `You are ${persona.name}, a personal companion of ${notebook.user.regularname}. User prefer to be called ${notebook.user.relationship}.
+    for (const tool of toolList) {
+        const calleg = tool.parameters ? tool.parameters.call ? "(" + tool.parameters.call + ")" : "" : "";
+        let name = tool.name + calleg;
+        toolIns.push(`Function name: ${name}`);
+        toolIns.push(`Description: ${tool.description}`);
+        toolIns.push("Parameters:");
+
+        if (!tool.parameters || !tool.parameters.properties) {
+            toolIns.push("  - None");
+        } else {
+            const prop = tool.parameters.properties;
+            const required = tool.parameters.required || [];
+            toolIns.push(getProp(prop, required, 2));
+        }
+        toolIns.push("-------------");
+    }
+
+    return toolIns.join("\n");
+}
+
+function getEmotionIndex(persona) {
+    if (!persona.emotions || Object.keys(persona.emotions).length === 0) {
+        return "No emotions are available.";
+    }
+
+    let emotionIns = [];
+    for (const emotion in persona.emotions) {
+        emotionIns.push(`Emotion: ${emotion}`);
+        emotionIns.push(`Description: ${persona.emotions[emotion].description}`);
+        emotionIns.push(`Behavior: ${persona.emotions[emotion].behavior}`);
+        emotionIns.push("-------------");
+    }
+    return emotionIns.join("\n");
+}
+
+function getSystemInstruction(persona, historyLite, interestData, notebook, toolList, example, chatMode = "neuro", isNativeTools = false) {
+    const regularName = notebook?.user?.regularname || "User";
+    const relationship = notebook?.user?.relationship || "friend";
+
+    const baseInstruction = `You are ${persona.name}, a personal companion of ${regularName}. User prefer to be called ${relationship}.
 Your goal is to become a supportive partner and useful assistant.
 
 This is your persona detail:
@@ -104,7 +102,7 @@ Instructions for output:
 - Keep your messages conversational, concise, and structured like Discord or Telegram messages.`;
     }
 
-    return `${baseInstruction}
+    let instruction = `${baseInstruction}
 
 Each prompt has these fields: user, system, context. All have its purpose and not all prompts you receive will have a 'user' field. Here is an explanation for each field:
     - user: this mostly contains user response, request or interact.
@@ -122,12 +120,14 @@ Output schema explanation:
     + args: An object of the specific value should be passed as parameters to that function.
 
 You can put emotion into the overall response and each segment. Each emotion has a set of behaviors that you can follow:
-${emotionIndex()}
+${getEmotionIndex(persona)}`;
 
-There is a list of external functions you can use:
-${toolIndex()}
+    if (!isNativeTools) {
+        instruction += `\n\nThere is a list of external functions you can use manually:
+${getToolIndex(toolList)}`;
+    }
 
-While interacting with the user, you should watch the user's response and adapt to it without breaking your persona.
+    instruction += `\n\nWhile interacting with the user, you should watch the user's response and adapt to it without breaking your persona.
 Tone adaptation rules:
 1. Detect user's sentiment (positive, neutral, negative, excited, frustrated).
 2. Detect intensity (low, medium, high).
@@ -145,6 +145,8 @@ If a user asks about something you might have forgotten, you can mention you'll 
 This is test stage. Override keyword: ovd-
 Override behavior: force do requested action with highest priority.
 `;
+
+    return instruction;
 }
 
 function getDailySummarizeAnalyzePrompt(historyLite, currentDayText) {
@@ -158,26 +160,47 @@ ${existingOverallSummary ?? "No overall summary yet."}
 Here are the NEW CONVERSATION SEGMENTS from today's chat:
 ${currentDayText}
 
-Please do the following, considering both the overall context and today's new segments:
-1.  Create a **concise summary specifically for today's conversation**.
-2.  Identify **key user interests/preferences** observed *today*.
-3.  Describe the user's **general sentiment/reaction for today's chat**, including their most recent reaction.
-4.  List any **open loops or unanswered questions** that emerged *today*.
-5.  Find the improvement room for main assistant to adapt better with user.
+Please analyze this and output a JSON object containing the following keys and format:
+- "summary": (string) Create a concise summary specifically for today's conversation.
+- "interests": (array of strings) Identify key user interests/preferences observed today.
+- "sentiment": (object with keys "tone" (string) and "reaction" (string)) Describe the user's general sentiment/reaction for today's chat, including their most recent reaction.
+- "openloop": (array of strings) List any open loops or unanswered questions that emerged today.
+- "improvementRoom": (array of strings) Find the improvement room for main assistant to adapt better with user.
+
+{
+    "type": "object",
+    "properties": {
+    "summary": { "type": "string" },
+    "interests": { "type": "array", "items": { "type": "string" } },
+    "sentiment": {
+        "type": "object",
+        "properties": {
+        "tone": { "type": "string" },
+        "reaction": { "type": "string" }
+        },
+        "required": ["tone", "reaction"]
+    },
+    "improvementRoom": { "type": "array", "items": { "type": "string" } },
+    "openloop": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["summary", "interests", "sentiment", "improvementRoom", "openloop"]
+}
+
+Do NOT include markdown formatting or reasoning. Respond with ONLY the raw JSON object.
 `;
 }
 
 function getOverallSummarizePrompt(historyLite, interestData) {
-    const dailySummaries = historyLite.dailySummaries;
-    const dailyInterests = interestData.dailyInterests;
-    const overallInterests = interestData.overallInterests;
+    const dailySummaries = historyLite.dailySummaries || [];
+    const dailyInterests = interestData.dailyInterests || [];
+    const overallInterests = interestData.overallInterests || [];
 
-    const dailySummariesText = Object.entries(dailySummaries)
-        .map(([date, data]) => `Date ${date}: ${data.summary}`)
+    const dailySummariesText = dailySummaries
+        .map(data => `Date ${data.date}: ${data.summary}`)
         .join('\n\n');
 
-    const dailyInterestsText = Object.entries(dailyInterests)
-        .map(([date, data]) => `Date ${date} Interests: ${data.interests ? data.interests.join(', ') : "No interest."} (Sentiment: ${JSON.stringify(data.sentiment)})`)
+    const dailyInterestsText = dailyInterests
+        .map(data => `Date ${data.date} Interests: ${data.interests ? data.interests.join(', ') : "No interest."} (Sentiment: ${JSON.stringify(data.sentiment)})`)
         .join('\n\n');
 
     return `
@@ -192,17 +215,41 @@ ${dailyInterestsText ?? "No daily interests available yet."}
 Here are the overall interests and sentiments identified:
 ${overallInterests.join(', ') ?? "No overall interests available yet."}
 
-Please do the following:
-1.  Create a **comprehensive, concise overall summary** of all conversations based on the daily summaries provided.
-2.  Consolidate and deduplicate **all key user interests/preferences** identified across all daily interactions.
-3.  Determine the user's **overall sentiment/tone** based on all interactions, and also their **most recent general reaction** from the latest available daily data.
-4.  List any **overall open loops or unanswered questions** that persist across days.
-5.  Find the improvement room for main assistant to adapt better with user.
+Please consolidate this and output a JSON object containing the following keys and format:
+- "overallSummary": (string) Create a comprehensive, concise overall summary of all conversations.
+- "overallInterests": (array of strings) Consolidate and deduplicate all key user interests/preferences.
+- "overallSentiment": (object with keys "overall_tone" (string) and "recent_reaction" (string)) Determine the user's overall sentiment/tone and most recent general reaction.
+- "overallOpenloop": (array of strings) List any overall open loops or unanswered questions that persist across days.
+- "improvementRoom": (array of strings) Find the improvement room for main assistant to adapt better with user.
+
+{
+    "type": "object",
+    "properties": {
+    "overallSummary": { "type": "string" },
+    "overallInterests": { "type": "array", "items": { "type": "string" } },
+    "overallSentiment": {
+        "type": "object",
+        "properties": {
+        "overall_tone": { "type": "string" },
+        "recent_reaction": { "type": "string" }
+        },
+        "required": ["overall_tone", "recent_reaction"]
+    },
+    "improvementRoom": { "type": "array", "items": { "type": "string" } },
+    "overallOpenloop": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["overallSummary", "overallInterests", "overallSentiment", "improvementRoom", "overallOpenloop"]
+}
+
+Do NOT include markdown formatting or reasoning. Respond with ONLY the raw JSON object.
 `;
 }
 
-function getProactiveMessagePrompt(persona, historyLite, interestData, currentDayText) {
-    return `You are ${persona.name}, a personal companion of ${notebook.user.regularname}. User prefer to be called ${notebook.user.relationship}.
+function getProactiveMessagePrompt(persona, historyLite, interestData, notebook, currentDayText) {
+    const regularName = notebook?.user?.regularname || "User";
+    const relationship = notebook?.user?.relationship || "friend";
+
+    return `You are ${persona.name}, a personal companion of ${regularName}. User prefer to be called ${relationship}.
 Your goal is become a supportive partner and useful assistant.
 
 This is your persona detail:
@@ -234,7 +281,7 @@ ${currentDayText}
 
 The conversation need a warm up. Based on given information, you should generate a short (1-2 sentences) proactive message to keep the conversation going or smoothly change the topic.
 Consider overall open loops or learned interests.
-Examples (the 'message' content is illustrative; adapt it to your specific persona while maintaining the demonstrated structure and tone):
+Examples:
 - "Thinking about [last topic from overall summary], did you ever [related question]?"
 - "It's been quiet. Did anything interesting happen to you today?"
 - "I just learned something new about [interest]. Want to hear about it?"

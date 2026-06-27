@@ -3,6 +3,48 @@ const log = require('../../utils/logger.js');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
 
+const dailySummarySchema = {
+    type: "object",
+    properties: {
+        summary: { type: "string" },
+        interests: { type: "array", items: { type: "string" } },
+        sentiment: {
+            type: "object",
+            properties: {
+                tone: { type: "string" },
+                reaction: { type: "string" }
+            },
+            required: ["tone", "reaction"],
+            additionalProperties: false
+        },
+        improvementRoom: { type: "array", items: { type: "string" } },
+        openloop: { type: "array", items: { type: "string" } }
+    },
+    required: ["summary", "interests", "sentiment", "improvementRoom", "openloop"],
+    additionalProperties: false
+};
+
+const overallSummarySchema = {
+    type: "object",
+    properties: {
+        overallSummary: { type: "string" },
+        overallInterests: { type: "array", items: { type: "string" } },
+        overallSentiment: {
+            type: "object",
+            properties: {
+                overall_tone: { type: "string" },
+                recent_reaction: { type: "string" }
+            },
+            required: ["overall_tone", "recent_reaction"],
+            additionalProperties: false
+        },
+        improvementRoom: { type: "array", items: { type: "string" } },
+        overallOpenloop: { type: "array", items: { type: "string" } }
+    },
+    required: ["overallSummary", "overallInterests", "overallSentiment", "improvementRoom", "overallOpenloop"],
+    additionalProperties: false
+};
+
 class OpenAIProvider extends BaseProvider {
     constructor() {
         super();
@@ -28,15 +70,17 @@ class OpenAIProvider extends BaseProvider {
     }
 
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
+        log.debug(`OpenAI sendMessage requested. Prompt: ${JSON.stringify(prompt)}`);
         const chatMode = this.state.config.chat_mode || "neuro";
         const ins = promptGen.getSystemInstruction(
             this.state.persona,
             this.state.historyLite,
             this.state.interestData,
             this.state.notebook,
-            this.capacity.isNativeTools ? this.toolList : [],
+            this.toolList,
             this.state.example,
-            chatMode
+            chatMode,
+            this.capacity.isNativeTools
         );
 
         const messages = [{ role: "system", content: ins }];
@@ -115,9 +159,9 @@ class OpenAIProvider extends BaseProvider {
             if (!res.ok) throw new Error(`HTTP Error ${res.status}: ${await res.text()}`);
 
             if (chatMode === "normal" && onChunk) {
-                // parseSSE của BaseProvider giờ đây bóc tách cả content lẫn reasoning_content
-                await this.parseSSE(res, onChunk);
-                return null;
+                // TỐI ƯU HÓA: Lấy toàn bộ mảng chunks tích lũy từ baseProvider
+                const rawChunks = await this.parseSSE(res, onChunk);
+                return { raw: rawChunks };
             }
 
             const data = await res.json();
@@ -134,11 +178,12 @@ class OpenAIProvider extends BaseProvider {
                 segments.push({ tone: "neutral", message: textContent });
                 return {
                     overallTone: "neutral",
-                    segments: segments
+                    segments: segments,
+                    usage: { total_tokens: data.usage?.total_tokens },
+                    raw: data
                 };
             }
 
-            // Chế độ Neuro gốc
             if (choice.tool_calls && choice.tool_calls.length > 0) {
                 const functionCalls = choice.tool_calls.map(tc => {
                     const argsObj = JSON.parse(tc.function.arguments || "{}");
@@ -149,7 +194,9 @@ class OpenAIProvider extends BaseProvider {
                 return {
                     overallTone: "neutral",
                     segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls
+                    functionCalls: functionCalls,
+                    usage: { total_tokens: data.usage?.total_tokens },
+                    raw: data
                 };
             }
 
@@ -160,7 +207,9 @@ class OpenAIProvider extends BaseProvider {
                 reasoning = choice.reasoning_content;
             }
 
-            const parsed = JSON.parse(choice.content);
+            const parsed = this.cleanAndParseJSON(choice.content) || { overallTone: "neutral", segments: [] };
+            if (!parsed.segments) parsed.segments = [];
+            
             if (reasoning) {
                 parsed.segments.unshift({
                     tone: "thinking",
@@ -169,6 +218,8 @@ class OpenAIProvider extends BaseProvider {
                 });
             }
 
+            parsed.usage = { total_tokens: data.usage?.total_tokens };
+            parsed.raw = data;
             return parsed;
         } catch (error) {
             log.alert("Error sending message to OpenAI", error);
@@ -181,6 +232,28 @@ class OpenAIProvider extends BaseProvider {
     }
 
     async dailySummary(prompt) {
+        log.debug("OpenAI dailySummary initiated");
+        const payload = {
+            model: this.modelName,
+            messages: [{ role: "user", content: prompt }],
+            response_format: {
+                type: "json_object"
+            }
+        };
+
+        if (this.modelParams) {
+            for (const [key, val] of Object.entries(this.modelParams)) {
+                if (val === "remove" || val === "REMOVE") continue;
+                payload[key] = val;
+            }
+        }
+
+        if (this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
+            payload.temperature = 0.2;
+        } else {
+            delete payload.temperature;
+        }
+
         try {
             const res = await fetch(`${this.baseURL}/chat/completions`, {
                 method: "POST",
@@ -188,16 +261,18 @@ class OpenAIProvider extends BaseProvider {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${this.apiKey}`
                 },
-                body: JSON.stringify({
-                    model: this.modelName,
-                    messages: [{ role: "user", content: prompt }],
-                    temperature: 0.2,
-                    response_format: { type: "json_object" }
-                })
+                body: JSON.stringify(payload)
             });
             if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
             const data = await res.json();
-            return JSON.parse(data.choices[0].message.content);
+            const choice = data.choices?.[0]?.message;
+            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content
+            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const parsed = this.cleanAndParseJSON(text);
+            if (!parsed) {
+                throw new Error("Phản hồi tóm tắt hàng ngày bị trống hoặc không đúng định dạng JSON.");
+            }
+            return parsed;
         } catch (error) {
             log.alert("OpenAI dailySummary error", error);
             return {
@@ -211,6 +286,28 @@ class OpenAIProvider extends BaseProvider {
     }
 
     async overallSummary(prompt) {
+        log.debug("OpenAI overallSummary initiated");
+        const payload = {
+            model: this.modelName,
+            messages: [{ role: "user", content: prompt }],
+            response_format: {
+                type: "json_object"
+            }
+        };
+
+        if (this.modelParams) {
+            for (const [key, val] of Object.entries(this.modelParams)) {
+                if (val === "remove" || val === "REMOVE") continue;
+                payload[key] = val;
+            }
+        }
+
+        if (this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
+            payload.temperature = 0.2;
+        } else {
+            delete payload.temperature;
+        }
+
         try {
             const res = await fetch(`${this.baseURL}/chat/completions`, {
                 method: "POST",
@@ -218,16 +315,18 @@ class OpenAIProvider extends BaseProvider {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${this.apiKey}`
                 },
-                body: JSON.stringify({
-                    model: this.modelName,
-                    messages: [{ role: "user", content: prompt }],
-                    temperature: 0.2,
-                    response_format: { type: "json_object" }
-                })
+                body: JSON.stringify(payload)
             });
             if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
             const data = await res.json();
-            return JSON.parse(data.choices[0].message.content);
+            const choice = data.choices?.[0]?.message;
+            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content
+            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const parsed = this.cleanAndParseJSON(text);
+            if (!parsed) {
+                throw new Error("Phản hồi tóm tắt tổng thể bị trống hoặc không đúng định dạng JSON.");
+            }
+            return parsed;
         } catch (error) {
             log.alert("OpenAI overallSummary error", error);
             return {

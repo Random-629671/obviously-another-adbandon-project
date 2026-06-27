@@ -4,6 +4,44 @@ const { GoogleGenAI } = require('@google/genai');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
 
+const dailySummarySchema = {
+    type: 'OBJECT',
+    properties: {
+        summary: { type: 'STRING' },
+        interests: { type: 'ARRAY', items: { type: 'STRING' } },
+        sentiment: {
+            type: 'OBJECT',
+            properties: {
+                tone: { type: 'STRING' },
+                reaction: { type: 'STRING' }
+            },
+            required: ["tone", "reaction"]
+        },
+        improvementRoom: { type: 'ARRAY', items: { type: 'STRING' } },
+        openloop: { type: 'ARRAY', items: { type: 'STRING' } }
+    },
+    required: ["summary", "interests", "sentiment", "improvementRoom", "openloop"]
+};
+
+const overallSummarySchema = {
+    type: 'OBJECT',
+    properties: {
+        overallSummary: { type: 'STRING' },
+        overallInterests: { type: 'ARRAY', items: { type: 'STRING' } },
+        overallSentiment: {
+            type: 'OBJECT',
+            properties: {
+                overall_tone: { type: 'STRING' },
+                recent_reaction: { type: 'STRING' }
+            },
+            required: ["overall_tone", "recent_reaction"]
+        },
+        improvementRoom: { type: 'ARRAY', items: { type: 'STRING' } },
+        overallOpenloop: { type: 'ARRAY', items: { type: 'STRING' } }
+    },
+    required: ["overallSummary", "overallInterests", "overallSentiment", "improvementRoom", "overallOpenloop"]
+};
+
 class GeminiProvider extends BaseProvider {
     constructor() {
         super();
@@ -30,6 +68,7 @@ class GeminiProvider extends BaseProvider {
     }
 
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
+        log.debug(`Gemini sendMessage requested. Prompt: ${JSON.stringify(prompt)}`);
         try {
             const chatMode = this.state.config.chat_mode || "neuro";
             const ins = promptGen.getSystemInstruction(
@@ -37,9 +76,10 @@ class GeminiProvider extends BaseProvider {
                 this.state.historyLite,
                 this.state.interestData,
                 this.state.notebook,
-                this.capacity.isNativeTools ? this.toolList : [],
+                this.toolList,
                 this.state.example,
-                chatMode
+                chatMode,
+                this.capacity.isNativeTools
             );
 
             const combinedTurns = this.combineSequentialTurns([...historyTurns, ...prompt], this.capacity.isMultimodal);
@@ -58,7 +98,6 @@ class GeminiProvider extends BaseProvider {
                 systemInstruction: systemInstruction
             };
 
-            // Tự động kích hoạt thinking_config trên các mô hình Gemini hỗ trợ suy nghĩ
             if (this.modelNameChat.startsWith("gemini-2.5") || this.modelNameChat.startsWith("gemini-3")) {
                 config.thinkingConfig = {
                     includeThoughts: true
@@ -118,18 +157,18 @@ class GeminiProvider extends BaseProvider {
                 config.maxOutputTokens = 4096;
             }
 
-            // CHẾ ĐỘ STREAM THƯỜNG (Có bóc tách thoughts)
             if (chatMode === "normal" && onChunk) {
                 const responseStream = await this.chatAPI.models.generateContentStream({
                     model: this.modelNameChat,
                     contents: contents,
                     config: config
                 });
+                const rawChunks = []; // Tích lũy chunk dữ liệu thô
                 for await (const chunk of responseStream) {
+                    rawChunks.push(chunk);
                     if (chunk.candidates?.[0]?.content?.parts) {
                         for (const part of chunk.candidates[0].content.parts) {
                             if (part.text) {
-                                // Truyền trạng thái part.thought thô về luồng xử lý
                                 onChunk(part.text, !!part.thought);
                             }
                         }
@@ -137,10 +176,9 @@ class GeminiProvider extends BaseProvider {
                         onChunk(chunk.text, false);
                     }
                 }
-                return null;
+                return { raw: rawChunks };
             }
 
-            // CHẾ ĐỘ NON-STREAM (Bao gồm cả Neuro Mode)
             const response = await this.chatAPI.models.generateContent({
                 model: this.modelNameChat,
                 contents: contents,
@@ -168,11 +206,12 @@ class GeminiProvider extends BaseProvider {
                 segments.push({ tone: "neutral", message: textContent });
                 return {
                     overallTone: "neutral",
-                    segments: segments
+                    segments: segments,
+                    usage: { total_tokens: response.usageMetadata?.totalTokenCount },
+                    raw: response
                 };
             }
 
-            // Chế độ Neuro (Cần ghép suy nghĩ thô thu được từ parts vào trước cấu trúc JSON)
             let nativeCalls = [];
             if (response.functionCalls) {
                 nativeCalls = response.functionCalls;
@@ -192,11 +231,15 @@ class GeminiProvider extends BaseProvider {
                 return {
                     overallTone: "neutral",
                     segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls
+                    functionCalls: functionCalls,
+                    usage: { total_tokens: response.usageMetadata?.totalTokenCount },
+                    raw: response
                 };
             }
 
-            const parsed = JSON.parse(textContent || response.text);
+            const parsed = this.cleanAndParseJSON(textContent || response.text) || { overallTone: "neutral", segments: [] };
+            if (!parsed.segments) parsed.segments = [];
+            
             if (thoughts.trim()) {
                 parsed.segments.unshift({
                     tone: "thinking",
@@ -204,6 +247,9 @@ class GeminiProvider extends BaseProvider {
                     isThought: true
                 });
             }
+
+            parsed.usage = { total_tokens: response.usageMetadata?.totalTokenCount };
+            parsed.raw = response;
             return parsed;
         } catch (error) {
             log.alert("Error sending message to Gemini", error);
@@ -216,16 +262,42 @@ class GeminiProvider extends BaseProvider {
     }
 
     async dailySummary(prompt) {
+        log.debug("Gemini dailySummary initiated");
+        const config = {
+            responseMimeType: 'application/json',
+            responseSchema: dailySummarySchema
+        };
+
+        if (this.modelParams) {
+            for (const [key, val] of Object.entries(this.modelParams)) {
+                if (val === "remove" || val === "REMOVE") continue;
+                if (key === "max_tokens") {
+                    config.maxOutputTokens = val;
+                } else if (key === "temperature") {
+                    config.temperature = 0.2;
+                } else if (key === "top_p") {
+                    config.topP = val;
+                } else if (key === "top_k") {
+                    config.topK = val;
+                }
+            }
+        }
+
+        if (config.temperature === undefined && this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
+            config.temperature = 0.2;
+        }
+
         try {
             const response = await this.chatAPI.models.generateContent({
                 model: this.modelNameSummarizeAnalyze,
                 contents: [{ role: "user", parts: [{ text: prompt }] }],
-                config: {
-                    temperature: 0.2,
-                    responseMimeType: 'application/json'
-                }
+                config: config
             });
-            return JSON.parse(response.text);
+            const parsed = this.cleanAndParseJSON(response.text);
+            if (!parsed) {
+                throw new Error("Phản hồi tóm tắt của Gemini bị trống hoặc không đúng định dạng JSON.");
+            }
+            return parsed;
         } catch (error) {
             log.alert("Gemini dailySummary error", error);
             return {
@@ -239,16 +311,42 @@ class GeminiProvider extends BaseProvider {
     }
 
     async overallSummary(prompt) {
+        log.debug("Gemini overallSummary initiated");
+        const config = {
+            responseMimeType: 'application/json',
+            responseSchema: overallSummarySchema
+        };
+
+        if (this.modelParams) {
+            for (const [key, val] of Object.entries(this.modelParams)) {
+                if (val === "remove" || val === "REMOVE") continue;
+                if (key === "max_tokens") {
+                    config.maxOutputTokens = val;
+                } else if (key === "temperature") {
+                    config.temperature = 0.2;
+                } else if (key === "top_p") {
+                    config.topP = val;
+                } else if (key === "top_k") {
+                    config.topK = val;
+                }
+            }
+        }
+
+        if (config.temperature === undefined && this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
+            config.temperature = 0.2;
+        }
+
         try {
             const response = await this.chatAPI.models.generateContent({
                 model: this.modelNameSummarizeAnalyze,
                 contents: [{ role: "user", parts: [{ text: prompt }] }],
-                config: {
-                    temperature: 0.2,
-                    responseMimeType: 'application/json'
-                }
+                config: config
             });
-            return JSON.parse(response.text);
+            const parsed = this.cleanAndParseJSON(response.text);
+            if (!parsed) {
+                throw new Error("Phản hồi tóm tắt hợp nhất của Gemini bị trống hoặc không đúng định dạng JSON.");
+            }
+            return parsed;
         } catch (error) {
             log.alert("Gemini overallSummary error", error);
             return {
@@ -275,14 +373,25 @@ class GeminiProvider extends BaseProvider {
             }
 
             const parts = [];
-            if (turn.attachment && turn.attachment.data && isMultimodal) {
-                parts.push({
-                    inlineData: {
-                        mimeType: turn.attachment.mimeType || "image/jpeg",
-                        data: turn.attachment.data
+            
+            const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
+            if (turnAttachments && turnAttachments.length > 0) {
+                for (const att of turnAttachments) {
+                    if (att.type === 'image' && isMultimodal && att.data) {
+                        parts.push({
+                            inlineData: {
+                                mimeType: att.mimeType || "image/jpeg",
+                                data: att.data
+                            }
+                        });
+                    } else if (att.type === 'text' && att.data) {
+                        parts.push({
+                            text: `--- ATTACHED FILE: ${att.name || 'Unnamed Code'} ---\n${att.data}\n--- END OF ATTACHED FILE ---`
+                        });
                     }
-                });
+                }
             }
+
             if (textContent) {
                 parts.push({ text: textContent });
             }
