@@ -1,4 +1,5 @@
 // File: renderer/uiMng.js
+
 export const UIElements = {
     tabs: document.querySelectorAll('.tab-button'),
     contents: document.querySelectorAll('.tab-content'),
@@ -14,26 +15,43 @@ export const UIElements = {
 
 export function markdownToHTML(text) {
     if (!text) return "";
-    
-    let safe = text
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-
-    safe = safe.replace(/```(?:[a-zA-Z0-9]+)?\n([\s\S]*?)\n```/g, '<pre class="markdown-code-block"><code>$1</code></pre>');
-    safe = safe.replace(/`([^`\n]+)`/g, '<code class="markdown-inline-code">$1</code>');
-    safe = safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    safe = safe.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    safe = safe.replace(/^\s*[-*]\s+(.+)$/gm, '<ul><li>$1</li></ul>');
-    safe = safe.replace(/<\/ul>\s*<ul>/g, '');
-    safe = safe.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
-    safe = safe.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
-    safe = safe.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
-
-    return safe;
+    return window.electronAPI.markdownToHTML(text);
 }
 
-// File: renderer/uiMng.js (Đoạn sửa đổi hàm addChatMessage và thêm helper)
+// Hàm bổ trợ quét khối code và thêm nút sao chép thông minh
+export function addCopyButtons(container) {
+    if (!container) return;
+    const preBlocks = container.querySelectorAll('pre');
+    preBlocks.forEach(pre => {
+        if (pre.querySelector('.copy-code-btn')) return; // Tránh chèn trùng lặp
+
+        pre.style.position = 'relative';
+
+        const btn = document.createElement('button');
+        btn.className = 'copy-code-btn';
+        btn.innerHTML = '📋';
+        btn.title = 'Copy code';
+
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const codeElement = pre.querySelector('code');
+            const code = codeElement ? codeElement.innerText : pre.innerText;
+            
+            // Loại bỏ ký tự nút copy nếu bị dính vào văn bản thu được
+            const cleanCode = code.replace(/📋|✅/g, '').trim();
+
+            navigator.clipboard.writeText(cleanCode).then(() => {
+                btn.innerHTML = '✅';
+                setTimeout(() => { btn.innerHTML = '📋'; }, 2000);
+            }).catch(err => {
+                console.error("Failed to copy text: ", err);
+            });
+        });
+
+        pre.appendChild(btn);
+    });
+}
+
 export function addChatMessage(sender, message, timestamp, thoughts = "", index = null, attachments = []) {
     const wrapper = document.createElement('div');
     wrapper.classList.add('message', sender);
@@ -64,8 +82,6 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
 
     if (thoughts && sender === 'bot') {
         const thoughtContainer = document.createElement('div');
-        
-        // Trạng thái mở rộng khi phản hồi chưa kết xuất xong ('...') và thu gọn khi đã hoàn tất
         const shouldCollapse = (message !== '...' && message !== '');
         thoughtContainer.className = `thought-container${shouldCollapse ? ' collapsed' : ''}`;
         
@@ -76,8 +92,8 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         const thoughtContent = document.createElement('div');
         thoughtContent.className = 'thought-content';
         
-        // Định dạng Markdown cấu trúc suy nghĩ
         thoughtContent.innerHTML = markdownToHTML(thoughts);
+        addCopyButtons(thoughtContent); // Thêm nút copy cho khối code trong suy nghĩ
         
         thoughtContainer.appendChild(thoughtHeader);
         thoughtContainer.appendChild(thoughtContent);
@@ -98,6 +114,7 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
     
     if (sender === 'bot') {
         textNode.innerHTML = markdownToHTML(cleanMessage);
+        addCopyButtons(textNode); // Thêm nút copy cho phản hồi của Bot
     } else {
         textNode.textContent = cleanMessage;
     }
@@ -136,6 +153,7 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
 
                 textWrapper.appendChild(textHeader);
                 textWrapper.appendChild(textBody);
+                addCopyButtons(textWrapper); // Thêm nút copy cho file code đính kèm
 
                 textHeader.onclick = (e) => {
                     e.stopPropagation();
@@ -192,7 +210,6 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
             }
         });
 
-        // NÚT CHỨC NĂNG EDIT MỚI
         const editBtn = document.createElement('button');
         editBtn.className = 'turn-btn';
         editBtn.innerHTML = '✏️ Edit';
@@ -225,16 +242,12 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
     return wrapper;
 }
 
-// Hàm bổ trợ chuyển đổi bubble sang chế độ textarea chỉnh sửa trực tiếp kèm 3 nút điều khiển
 function enableEditMode(messageWrapper, index, originalText, sender) {
     const bubble = messageWrapper.querySelector('.chat-bubble');
     const textNode = bubble.querySelector('.message-text');
 
-    // Chặn trùng lặp nếu đang mở sửa đổi sẵn
     if (bubble.querySelector('.edit-textarea')) return;
 
-    // NÂNG CẤP CHIỀU RỘNG: Đo chiều rộng thực tế hiện tại của bubble và gán cứng tạm thời
-    // để tránh bong bóng bị co rúm lại khi ẩn đi node message-text cũ
     const currentWidth = bubble.offsetWidth;
     bubble.style.width = `${currentWidth}px`;
 
@@ -260,10 +273,11 @@ function enableEditMode(messageWrapper, index, originalText, sender) {
             if (res.success) {
                 if (sender === 'bot') {
                     textNode.innerHTML = markdownToHTML(newText);
+                    addCopyButtons(textNode);
                 } else {
                     textNode.textContent = newText;
                 }
-                bubble.style.width = ''; // Giải phóng chiều rộng tạm thời về chế độ tự động
+                bubble.style.width = '';
                 textarea.remove();
                 editActionsContainer.remove();
                 textNode.style.display = 'block';
@@ -284,7 +298,7 @@ function enableEditMode(messageWrapper, index, originalText, sender) {
         if (filename) {
             const res = await window.electronAPI.editTurn({ filename, index, newText });
             if (res.success) {
-                bubble.style.width = ''; // Giải phóng chiều rộng tạm thời về chế độ tự động
+                bubble.style.width = '';
                 if (window.chatActions && window.chatActions.rerun) {
                     window.chatActions.rerun(index);
                 }
@@ -297,7 +311,7 @@ function enableEditMode(messageWrapper, index, originalText, sender) {
     cancelBtn.innerHTML = '✗ Cancel';
     cancelBtn.onclick = (e) => {
         e.stopPropagation();
-        bubble.style.width = ''; // Giải phóng chiều rộng tạm thời về chế độ tự động
+        bubble.style.width = '';
         textarea.remove();
         editActionsContainer.remove();
         textNode.style.display = 'block';

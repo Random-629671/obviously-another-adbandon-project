@@ -3,7 +3,7 @@ const log = require('../../utils/logger.js');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
 
-const dailySummarySchema = {
+const defaultDailySummarySchema = {
     type: "object",
     properties: {
         summary: { type: "string" },
@@ -24,7 +24,7 @@ const dailySummarySchema = {
     additionalProperties: false
 };
 
-const overallSummarySchema = {
+const defaultOverallSummarySchema = {
     type: "object",
     properties: {
         overallSummary: { type: "string" },
@@ -55,6 +55,8 @@ class NvidiaNimProvider extends BaseProvider {
         this.modelParams = {};
         this.capacity = {};
         this.state = null;
+        this.dailySummarySchema = defaultDailySummarySchema;
+        this.overallSummarySchema = defaultOverallSummarySchema;
     }
 
     async init(config, state, toolList) {
@@ -241,7 +243,7 @@ class NvidiaNimProvider extends BaseProvider {
                 json_schema: {
                     name: "daily_summary",
                     strict: true,
-                    schema: dailySummarySchema // Sử dụng trực tiếp biến cấu trúc đã khai báo
+                    schema: this.dailySummarySchema // Sử dụng trực tiếp biến cấu trúc đã khai báo
                 }
             }
         };
@@ -300,7 +302,7 @@ class NvidiaNimProvider extends BaseProvider {
                 json_schema: {
                     name: "daily_summary",
                     strict: true,
-                    schema: overallSummarySchema
+                    schema: this.overallSummarySchema
                 }
             }
         };

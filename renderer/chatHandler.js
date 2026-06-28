@@ -1,4 +1,6 @@
-import { UIElements, addChatMessage, addDateSeparator } from './uiMng.js';
+// File: renderer/chatHandler.js
+
+import { UIElements, addChatMessage, addDateSeparator, markdownToHTML, addCopyButtons } from './uiMng.js';
 import { initHistory } from './historyHandler.js';
 
 let wrappingbubble = null;
@@ -24,7 +26,6 @@ async function handleSend() {
         wrappingbubble = null;
         streamingBubble = null;
 
-        // Đóng gói mảng attachments cho cả ảnh lẫn file text
         const attachmentsForPayload = attachedFiles.map(file => {
             if (file.type === 'image') {
                 return {
@@ -36,15 +37,13 @@ async function handleSend() {
                 return {
                     type: 'text',
                     name: file.name,
-                    data: file.text // Nội dung thô của file văn bản
+                    data: file.text 
                 };
             }
         });
 
-        // Vẽ bubble chat của người dùng kèm danh sách tệp đính kèm để xem trước
         addChatMessage('user', message, null, "", null, attachmentsForPayload);
 
-        // Gửi payload sạch xuống Main Process
         let payload = {
             message: message,
             attachments: attachmentsForPayload
@@ -83,7 +82,6 @@ function updateAttachmentPreview() {
             img.src = `data:${file.mimeType};base64,${file.data}`;
             chip.appendChild(img);
         } else {
-            // Hiển thị icon File nếu là tệp text
             const label = document.createElement('div');
             label.className = 'file-label';
             label.textContent = `📄 ${file.name}`;
@@ -173,34 +171,41 @@ function initDragAndDrop() {
     }, false);
 }
 
+// Hoạt họa gõ chữ tối ưu: chạy theo cụm từ thay vì ký tự đơn để ngăn ngừa quá tải render DOM
 function typeMessage(text, isFirstSegment) {
     return new Promise(resolve => {
-        let i = 0;
         const activeMsgText = wrappingbubble.querySelector('.message-text');
         
-        // Khởi tạo bộ lưu trữ văn bản cộng dồn nếu là phân đoạn đầu tiên
         if (isFirstSegment) {
             wrappingbubble._accumulatedText = "";
             
-            // TỐI ƯU HÓA HỘP SUY NGHĨ (NEURO MODE):
-            // Thu gọn hộp suy nghĩ ngay khi bắt đầu hiển thị/đánh chữ cho phân đoạn text đầu tiên
             const thoughtContainer = wrappingbubble.querySelector('.thought-container');
             if (thoughtContainer && !thoughtContainer.classList.contains('collapsed')) {
                 thoughtContainer.classList.add('collapsed');
                 const thoughtContent = thoughtContainer.querySelector('.thought-content');
                 if (thoughtContent) {
                     thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent);
+                    addCopyButtons(thoughtContent);
                 }
             }
         }
 
+        // Tách văn bản thành mảng các từ và khoảng trắng để duyệt hoạt họa
+        const words = text.split(/(\s+)/);
+        let wordIndex = 0;
+
         function type() {
-            if (i < text.length) {
-                wrappingbubble._accumulatedText += text.charAt(i);
+            if (wordIndex < words.length) {
+                wrappingbubble._accumulatedText += words[wordIndex];
+                wordIndex++;
                 activeMsgText.innerHTML = markdownToHTML(wrappingbubble._accumulatedText);
-                i++;
+                addCopyButtons(activeMsgText); // Cập nhật nút copy tức thời nếu có code block
+                
                 UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
-                setTimeout(type, typeSpeed);
+                
+                // Trì hoãn nhẹ hơn cho khoảng trắng, dài hơn cho từ ngữ
+                const wordDelay = words[wordIndex - 1].trim() === "" ? 5 : typeSpeed * 2.5;
+                setTimeout(type, wordDelay);
             } else {
                 resolve();
             }
@@ -221,7 +226,6 @@ async function processSegment(segments) {
         }
     }
 
-    // Nếu tồn tại bong bóng giữ chỗ "..." thô, xóa nó đi để vẽ lại có kèm thoughts và CSS phân cấp
     if (wrappingbubble) {
         const textNode = wrappingbubble.querySelector('.message-text');
         if (textNode && textNode.textContent === '...') {
@@ -281,19 +285,21 @@ function handleStreamingChunk(seg) {
             const timeSpan = streamingBubble.querySelector('.time');
             if (timeSpan) timeSpan.textContent = new Date().toLocaleTimeString();
 
-            // Định dạng lại toàn bộ Markdown khi luồng Stream kết thúc thành công
+            // Kết xuất định dạng lần cuối hoàn chỉnh khi luồng stream kết thúc
             const activeMsgText = streamingBubble.querySelector('.message-text');
             if (activeMsgText) {
-                activeMsgText.innerHTML = markdownToHTML(activeMsgText.textContent);
+                const finalContent = streamingBubble._accumulatedText || activeMsgText.textContent;
+                activeMsgText.innerHTML = markdownToHTML(finalContent);
+                addCopyButtons(activeMsgText);
             }
 
-            // Thực hiện tự động thu gọn hộp suy nghĩ và định dạng markdown khi phản hồi xong
             const thoughtContainer = streamingBubble.querySelector('.thought-container');
             if (thoughtContainer) {
                 thoughtContainer.classList.add('collapsed');
                 const thoughtContent = thoughtContainer.querySelector('.thought-content');
                 if (thoughtContent) {
                     thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent);
+                    addCopyButtons(thoughtContent);
                 }
             }
         }
@@ -312,6 +318,7 @@ function handleStreamingChunk(seg) {
         streamingBubble = addChatMessage('bot', '');
         const activeMsgText = streamingBubble.querySelector('.message-text');
         activeMsgText.textContent = "";
+        streamingBubble._accumulatedText = ""; // Biến lưu trữ văn bản thô
     }
 
     if (seg.isThought) {
@@ -320,7 +327,7 @@ function handleStreamingChunk(seg) {
         
         if (!thoughtContainer) {
             thoughtContainer = document.createElement('div');
-            thoughtContainer.className = 'thought-container'; // Không chứa class collapsed khi đang stream
+            thoughtContainer.className = 'thought-container';
             
             const thoughtHeader = document.createElement('div');
             thoughtHeader.className = 'thought-header';
@@ -332,7 +339,6 @@ function handleStreamingChunk(seg) {
             thoughtContainer.appendChild(thoughtHeader);
             thoughtContainer.appendChild(thoughtContent);
             
-            // Đăng ký sự kiện click cho các thought process container tạo động thời gian thực
             thoughtContainer.addEventListener('click', (e) => {
                 e.stopPropagation();
                 thoughtContainer.classList.toggle('collapsed');
@@ -342,16 +348,17 @@ function handleStreamingChunk(seg) {
         }
         
         thoughtContent.textContent += seg.message;
+        // Định dạng Markdown thời gian thực cho Thoughts
+        thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent);
+        addCopyButtons(thoughtContent);
     } else {
-        // TỐI ƯU HÓA HỘP SUY NGHĨ (STREAMING MODE):
-        // Nếu có phản hồi bình thường đầu tiên, tự động thu gọn hộp suy nghĩ đang mở (nếu có)
         const thoughtContainer = streamingBubble.querySelector('.thought-container');
         if (thoughtContainer && !thoughtContainer.classList.contains('collapsed')) {
             thoughtContainer.classList.add('collapsed');
             const thoughtContent = thoughtContainer.querySelector('.thought-content');
             if (thoughtContent) {
-                // Định dạng lại nội dung markdown của thoughts ngay khi đóng
                 thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent);
+                addCopyButtons(thoughtContent);
             }
         }
 
@@ -360,9 +367,12 @@ function handleStreamingChunk(seg) {
             if (activeMsgText.textContent === "...") {
                 activeMsgText.textContent = "";
             }
-            activeMsgText.textContent += seg.message;
+            // Tích lũy văn bản stream và liên tục định dạng HTML thời gian thực thay vì đợi kết thúc
+            streamingBubble._accumulatedText += seg.message;
+            activeMsgText.innerHTML = markdownToHTML(streamingBubble._accumulatedText);
+            addCopyButtons(activeMsgText); // Tạo nút copy tức thời khi các khối code đang xuất hiện
 
-            if (activeMsgText.textContent.startsWith("[ERROR]")) {
+            if (streamingBubble._accumulatedText.startsWith("[ERROR]")) {
                 streamingBubble.classList.add('error');
             }
         }
@@ -388,7 +398,6 @@ async function loadChatHistory() {
     UIElements.chatWindow.innerHTML = '<div style="text-align: center; margin: 20px; color: #b9bbbe;">Loading history...</div>';
     await initHistory();
     
-    // Tự động chọn cuộc hội thoại mới nhất để hiển thị và highlight indicator
     const firstItem = document.querySelector('.sidebar-history-item');
     if (firstItem) {
         firstItem.click();
@@ -474,8 +483,6 @@ export async function loadSessionToChat(filename) {
         }
 
         const sender = turn.role === 'model' ? 'bot' : 'user';
-        
-        // Khôi phục mảng attachments linh hoạt
         const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
         
         addChatMessage(sender, textToDisplay, turn.createTime, thoughtsBuffer.trim(), index, turnAttachments);
@@ -533,10 +540,8 @@ export async function initChat() {
         });
     }
 
-    // Khởi chạy Drag & Drop hệ thống
     initDragAndDrop();
 
-    // Đăng ký Toàn bộ Logic xử lý các Turn Actions (Rerun, Delete, Branch)
     window.chatActions = {
         rerun: async (index) => {
             const filename = window.currentActiveFilename;
@@ -553,8 +558,6 @@ export async function initChat() {
                 modelTurnIndex = index + 1;
             }
 
-            // UI TRUNCATION: Loại bỏ toàn bộ các bong bóng chat trong DOM từ modelTurnIndex trở đi.
-            // Điều này đảm bảo giao diện luôn đồng bộ và trung thực với cơ sở dữ liệu.
             const messages = document.querySelectorAll('.message[data-index]');
             messages.forEach(msg => {
                 const idx = parseInt(msg.dataset.index, 10);
@@ -563,14 +566,10 @@ export async function initChat() {
                 }
             });
 
-            // Reset trạng thái stream để vẽ bong bóng mới mượt mà
             wrappingbubble = null;
             streamingBubble = null;
 
-            // Gửi lệnh xử lý xuống Main Process và đợi sinh xong câu trả lời mới
             await window.electronAPI.rerunTurn({ filename, index });
-
-            // Nạp lại toàn bộ cấu trúc chat để đảm bảo đồng bộ hóa index và token count chính xác
             loadSessionToChat(filename);
         },
         delete: async (index) => {

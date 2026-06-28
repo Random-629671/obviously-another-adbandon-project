@@ -3,7 +3,7 @@ const log = require('../../utils/logger.js');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
 
-const dailySummarySchema = {
+const defaultDailySummarySchema = {
     type: "object",
     properties: {
         summary: { type: "string" },
@@ -24,7 +24,7 @@ const dailySummarySchema = {
     additionalProperties: false
 };
 
-const overallSummarySchema = {
+const defaultOverallSummarySchema = {
     type: "object",
     properties: {
         overallSummary: { type: "string" },
@@ -55,6 +55,8 @@ class OpenAIProvider extends BaseProvider {
         this.modelParams = {};
         this.capacity = {};
         this.state = null;
+        this.dailySummarySchema = defaultDailySummarySchema;
+        this.overallSummarySchema = defaultOverallSummarySchema;
     }
 
     async init(config, state, toolList) {

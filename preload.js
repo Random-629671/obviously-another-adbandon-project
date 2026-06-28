@@ -1,4 +1,39 @@
 const { contextBridge, ipcRenderer } = require('electron');
+const { marked } = require('marked');
+const hljs = require('highlight.js');
+
+// Định nghĩa cấu trúc Renderer tùy chỉnh tương thích API marked v12+ (nhận đối tượng token)
+const customRenderer = {
+    code(token) {
+        const code = token.text || "";
+        const lang = (token.lang || '').match(/\S*/)[0];
+        let highlighted;
+        
+        if (lang && hljs.getLanguage(lang)) {
+            try {
+                highlighted = hljs.highlight(code, { language: lang }).value;
+            } catch (__) {
+                highlighted = code;
+            }
+        } else {
+            try {
+                highlighted = hljs.highlightAuto(code).value;
+            } catch (__) {
+                highlighted = code;
+            }
+        }
+        
+        // Trả về khối pre chứa class hljs chuẩn để CSS tô màu sau đó
+        return `<pre class="hljs markdown-code-block"><code class="language-${lang}">${highlighted}</code></pre>`;
+    }
+};
+
+marked.use({ renderer: customRenderer });
+
+marked.setOptions({
+    gfm: true,
+    breaks: true
+});
 
 contextBridge.exposeInMainWorld('electronAPI', {
     sendMessage: (message) => ipcRenderer.send('send-message', message),
@@ -36,6 +71,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     
     getActiveSessionTokenCount: () => ipcRenderer.invoke('get-active-session-token-count'),
     activeSummarize: () => ipcRenderer.invoke('active-summarize'),
+
+    markdownToHTML: (text) => marked.parse(text),
 
     on: (channel, func) => {
         let validChannels = ['play-bot-speech'];

@@ -4,7 +4,7 @@ const { GoogleGenAI } = require('@google/genai');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
 
-const dailySummarySchema = {
+const defaultDailySummarySchema = {
     type: 'OBJECT',
     properties: {
         summary: { type: 'STRING' },
@@ -23,7 +23,7 @@ const dailySummarySchema = {
     required: ["summary", "interests", "sentiment", "improvementRoom", "openloop"]
 };
 
-const overallSummarySchema = {
+const defaultOverallSummarySchema = {
     type: 'OBJECT',
     properties: {
         overallSummary: { type: 'STRING' },
@@ -52,6 +52,8 @@ class GeminiProvider extends BaseProvider {
         this.modelParams = {};
         this.capacity = {};
         this.state = null;
+        this.dailySummarySchema = defaultDailySummarySchema;
+        this.overallSummarySchema = defaultOverallSummarySchema;
     }
 
     async init(config, state, toolList) {
@@ -265,7 +267,7 @@ class GeminiProvider extends BaseProvider {
         log.debug("Gemini dailySummary initiated");
         const config = {
             responseMimeType: 'application/json',
-            responseSchema: dailySummarySchema
+            responseSchema: this.dailySummarySchema
         };
 
         if (this.modelParams) {
@@ -314,7 +316,7 @@ class GeminiProvider extends BaseProvider {
         log.debug("Gemini overallSummary initiated");
         const config = {
             responseMimeType: 'application/json',
-            responseSchema: overallSummarySchema
+            responseSchema: this.overallSummarySchema
         };
 
         if (this.modelParams) {

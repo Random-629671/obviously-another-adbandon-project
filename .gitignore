@@ -13,3 +13,5 @@ tests
 .venv
 
 ./config.json
+
+server
