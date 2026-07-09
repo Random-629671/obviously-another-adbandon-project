@@ -1,3 +1,5 @@
+const log = require('../../utils/logger.js');
+
 class BaseProvider {
     async init(config, state, toolList) {
         throw new Error("init() must be implemented by the provider class");
@@ -23,8 +25,6 @@ class BaseProvider {
         return "";
     }
 
-    // --- SHARED UTILS & HELPER LOGIC ---
-
     cleanAndParseJSON(rawText) {
         if (!rawText) return null;
         let cleaned = rawText.trim();
@@ -45,141 +45,186 @@ class BaseProvider {
         return pathStr.split('.').reduce((acc, part) => acc && acc[part], obj);
     }
 
-    convertArgsObjectToArray(funcName, argsObj) {
-        const tool = this.toolList.find(t => t.name === funcName);
-        if (!tool || !tool.parameters || !tool.parameters.call) return [];
-        const paramNames = tool.parameters.call.split(',').map(p => p.trim());
-        return paramNames.map(name => {
-            const val = argsObj[name];
-            return val !== undefined ? val : null;
-        });
-    }
-
     combineSequentialTurnsForOpenAI(turns, isMultimodal) {
-        const merged = [];
-        let currentGroup = null;
+        const messages = [];
 
         for (const turn of turns) {
             let role = turn.role === "model" ? "assistant" : turn.role;
-            if (role === "system") {
-                role = "system";
-            }
 
-            let textContent = turn.text || "";
-            if (turn.isThought && textContent) {
-                textContent = `<think>${textContent}</think>`;
+            // 1. Ánh xạ Native Tool Call (Assistant)
+            if (role === "assistant" && turn.toolCalls && turn.toolCalls.length > 0) {
+                messages.push({
+                    role: "assistant",
+                    content: turn.text || null,
+                    tool_calls: turn.toolCalls.map(tc => ({
+                        id: tc.id,
+                        type: "function",
+                        function: {
+                            name: tc.name,
+                            arguments: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args || {})
+                        }
+                    }))
+                });
             }
+            // 2. Ánh xạ Native Tool Response (Tool role)
+            else if (turn.role === "system" && turn.toolResult) {
+                messages.push({
+                    role: "tool",
+                    tool_call_id: turn.toolResult.id,
+                    name: turn.toolResult.name,
+                    content: turn.toolResult.text
+                });
+            }
+            // 3. Lượt văn bản hội thoại thông thường
+            else {
+                if (role === "system") {
+                    role = "user"; // Fallback để đảm bảo tính an toàn cấu trúc hội thoại
+                }
 
-            const parts = [];
-            
-            // XỬ LÝ MẢNG ATTACHMENTS MỚI CHUẨN ĐA PHƯƠNG TIỆN
-            const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
-            if (turnAttachments && turnAttachments.length > 0) {
-                for (const att of turnAttachments) {
-                    if (att.type === 'image' && isMultimodal && att.data) {
-                        parts.push({
-                            type: "image_url",
-                            image_url: { url: `data:${att.mimeType || "image/jpeg"};base64,${att.data}` }
-                        });
-                    } else if (att.type === 'text' && att.data) {
-                        parts.push({
-                            type: "text",
-                            text: `--- ATTACHED FILE: ${att.name || 'Unnamed Code'} ---\n${att.data}\n--- END OF ATTACHED FILE ---`
-                        });
+                let textContent = turn.text || "";
+                if (turn.isThought && textContent) {
+                    textContent = `<think>${textContent}</think>`;
+                }
+
+                const contentParts = [];
+                const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
+                if (turnAttachments && turnAttachments.length > 0) {
+                    for (const att of turnAttachments) {
+                        if (att.type === 'image' && isMultimodal) {
+                            // Ưu tiên sử dụng cloudUrl trực tiếp, nếu không có mới fallback về Base64 cục bộ
+                            const imageUrl = att.cloudUrl || (att.data ? `data:${att.mimeType || "image/jpeg"};base64,${att.data}` : null);
+                            if (imageUrl) {
+                                contentParts.push({
+                                    type: "image_url",
+                                    image_url: { url: imageUrl }
+                                });
+                            }
+                        } else if (att.type === 'video' && isMultimodal) {
+                            // CHỈ sử dụng cloudUrl trực tiếp cho video_url.
+                            // Việc gửi các chuỗi base64 video inline quá dài thường bị từ chối hoặc gây lỗi 500 (Internal Server Error)
+                            // bởi các nhà cung cấp API VLM như NVIDIA integrate.
+                            if (att.cloudUrl) {
+                                contentParts.push({
+                                    type: "video_url",
+                                    video_url: { url: att.cloudUrl }
+                                });
+                            } else {
+                                contentParts.push({
+                                    type: "text",
+                                    text: `--- ATTACHED VIDEO: ${att.name || 'Unnamed Video'} (${att.mimeType || 'video/mp4'}) [Cloud Upload Unavailable - Inline base64 video is not supported by the API Provider] ---`
+                                });
+                            }
+                        } else if (att.type === 'text' && att.data) {
+                            contentParts.push({
+                                type: "text",
+                                text: `--- ATTACHED FILE: ${att.name || 'Unnamed Code'} ---\n${att.data}\n--- END OF ATTACHED FILE ---`
+                            });
+                        }
                     }
                 }
-            }
 
-            if (textContent) {
-                parts.push({ type: "text", text: textContent });
-            }
-
-            if (!currentGroup || currentGroup.role !== role) {
-                if (currentGroup) {
-                    if (currentGroup.content.length === 1 && currentGroup.content[0].type === "text") {
-                        currentGroup.content = currentGroup.content[0].text;
-                    }
-                    merged.push(currentGroup);
+                if (textContent) {
+                    contentParts.push({ type: "text", text: textContent });
                 }
-                currentGroup = { role, content: parts };
-            } else {
-                currentGroup.content.push(...parts);
+
+                let finalContent = contentParts;
+                if (contentParts.length === 1 && contentParts[0].type === "text") {
+                    finalContent = contentParts[0].text;
+                } else if (contentParts.length === 0) {
+                    finalContent = "";
+                }
+
+                messages.push({
+                    role: role,
+                    content: finalContent
+                });
             }
         }
-        if (currentGroup) {
-            if (currentGroup.content.length === 1 && currentGroup.content[0].type === "text") {
-                currentGroup.content = currentGroup.content[0].text;
-            }
-            merged.push(currentGroup);
-        }
-        return merged;
-    }
-
-    mapToolsToOpenAI(toolList) {
-        if (!toolList || toolList.length === 0) return [];
-        return toolList.map(tool => {
-            const decl = {
-                type: "function",
-                function: { name: tool.name, description: tool.description }
-            };
-            if (tool.parameters && tool.parameters.properties) {
-                decl.function.parameters = { type: "object", properties: {}, additionalProperties: false };
-                if (tool.parameters.required) decl.function.parameters.required = tool.parameters.required;
-                for (const [key, prop] of Object.entries(tool.parameters.properties)) {
-                    decl.function.parameters.properties[key] = {
-                        type: prop.type === "NUMBER" ? "number" : "string",
-                        description: prop.description
-                    };
-                    if (prop.enum) decl.function.parameters.properties[key].enum = prop.enum;
-                }
-            }
-            return decl;
-        });
+        return messages;
     }
 
     async parseSSE(response, onChunk) {
         const body = response.body;
-        if (!body) return [];
-        const chunks = []; // Mảng tích lũy dữ liệu thô phục vụ in log debug
+        if (!body) return { chunks: [], toolCalls: [] };
+        const chunks = [];
+        const toolCallsAccumulator = [];
 
         const processLine = (line) => {
             const cleaned = line.trim();
             if (!cleaned) return;
-            if (cleaned === "data: [DONE]") return;
-            if (cleaned.startsWith("data: ")) {
+            
+            if (cleaned.startsWith("data:")) {
+                const rawJson = cleaned.slice(5).trim();
+                if (rawJson === "[DONE]") {
+                    log.debug("[BaseProvider] SSE Stream transmission complete [DONE].");
+                    return;
+                }
+                
                 try {
-                    const rawJson = cleaned.slice(6);
                     const json = JSON.parse(rawJson);
-                    chunks.push(json); // Lưu trữ chunk JSON thô vào danh sách
+                    chunks.push(json);
+                    
+                    // KIỂM TRA VÀ HIỂN THỊ LỖI PHÁT SINH TRONG QUÁ TRÌNH STREAMING
+                    if (json.error) {
+                        log.alert("[BaseProvider] SSE Stream error chunk received:", json.error);
+                        onChunk(`[ERROR] ${json.error.message || JSON.stringify(json.error)}`, false);
+                        return;
+                    }
                     
                     const delta = json.choices?.[0]?.delta;
-                    const content = delta?.content || "";
-                    const reasoning = delta?.reasoning_content || "";
+                    if (!delta) return;
+
+                    const content = delta.content || "";
+                    const reasoning = delta.reasoning_content || "";
                     
                     if (reasoning) {
                         onChunk(reasoning, true);
                     } else if (content) {
                         onChunk(content, false);
                     }
+
+                    if (delta.tool_calls) {
+                        log.debug("[BaseProvider] Tool calls detected inside SSE stream chunk:", JSON.stringify(delta.tool_calls));
+                        for (const tc of delta.tool_calls) {
+                            const idx = typeof tc.index === 'number' ? tc.index : 0;
+                            if (!toolCallsAccumulator[idx]) {
+                                toolCallsAccumulator[idx] = {
+                                    id: tc.id || `call_${Date.now()}_${idx}`,
+                                    type: "function",
+                                    function: { name: "", arguments: "" }
+                                };
+                            }
+                            if (tc.id) toolCallsAccumulator[idx].id = tc.id;
+                            if (tc.function) {
+                                if (tc.function.name) toolCallsAccumulator[idx].function.name += tc.function.name;
+                                if (tc.function.arguments) toolCallsAccumulator[idx].function.arguments += tc.function.arguments;
+                            }
+                        }
+                    }
                 } catch (e) {
-                    // Bỏ qua lỗi cú pháp JSON dở dang
+                    log.debug("[BaseProvider] SSE Line JSON parsing failed:", e.message, "Raw line:", cleaned);
                 }
             }
         };
 
+        const decoder = new TextDecoder();
+        let buffer = "";
+
         if (typeof body.getReader === "function") {
             const reader = body.getReader();
-            const decoder = new TextDecoder();
-            let buffer = "";
             while (true) {
                 const { value, done } = await reader.read();
-                if (done) {
-                    if (buffer.trim()) {
-                        processLine(buffer);
-                    }
-                    break;
-                }
+                if (done) break;
                 buffer += decoder.decode(value, { stream: true });
+                let lines = buffer.split("\n");
+                buffer = lines.pop();
+                for (const line of lines) {
+                    processLine(line);
+                }
+            }
+        } else if (body[Symbol.asyncIterator]) {
+            for await (const chunk of body) {
+                buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
                 let lines = buffer.split("\n");
                 buffer = lines.pop();
                 for (const line of lines) {
@@ -188,24 +233,31 @@ class BaseProvider {
             }
         } else if (typeof body.on === "function") {
             await new Promise((resolve) => {
-                let buffer = "";
                 body.on("data", (chunk) => {
-                    buffer += chunk.toString("utf8");
+                    buffer += decoder.decode(chunk, { stream: true });
                     let lines = buffer.split("\n");
                     buffer = lines.pop();
                     for (const line of lines) {
                         processLine(line);
                     }
                 });
-                body.on("end", () => {
-                    if (buffer.trim()) {
-                        processLine(buffer);
-                    }
-                    resolve();
-                });
+                body.on("end", resolve);
             });
         }
-        return chunks; // Trả về danh sách chứa toàn bộ các chunk thô
+
+        if (buffer.trim()) {
+            processLine(buffer);
+        }
+
+        const validToolCalls = toolCallsAccumulator
+            .filter(Boolean)
+            .filter(tc => tc.function && tc.function.name);
+
+        if (validToolCalls.length > 0) {
+            log.info(`[BaseProvider] Reassembled ${validToolCalls.length} tool call(s) successfully from SSE chunks.`);
+        }
+
+        return { chunks, toolCalls: validToolCalls };
     }
 }
 

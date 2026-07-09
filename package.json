@@ -1,9 +1,9 @@
 {
   "name": "companion-bc-i-lonely",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "main": "main.js",
   "scripts": {
-    "start": "node launcher.js",
+    "start": "chcp 65001 > nul && node launcher.js",
     "test": "npx playwright test"
   },
   "keywords": [],

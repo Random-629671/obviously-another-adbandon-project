@@ -79,10 +79,8 @@ class OpenAIProvider extends BaseProvider {
             this.state.historyLite,
             this.state.interestData,
             this.state.notebook,
-            this.toolList,
             this.state.example,
-            chatMode,
-            this.capacity.isNativeTools
+            chatMode
         );
 
         const messages = [{ role: "system", content: ins }];
@@ -94,10 +92,10 @@ class OpenAIProvider extends BaseProvider {
             messages: messages
         };
 
-        if (chatMode === "neuro") {
-            const oaiTools = this.capacity.isNativeTools ? this.mapToolsToOpenAI(this.toolList) : [];
-            if (oaiTools.length > 0) payload.tools = oaiTools;
+        const oaiTools = this.capacity.isNativeTools ? this.mapToolsToOpenAI(this.toolList) : [];
+        if (oaiTools.length > 0) payload.tools = oaiTools;
 
+        if (chatMode === "neuro") {
             const responseSchema = {
                 type: "object",
                 properties: {
@@ -161,14 +159,55 @@ class OpenAIProvider extends BaseProvider {
             if (!res.ok) throw new Error(`HTTP Error ${res.status}: ${await res.text()}`);
 
             if (chatMode === "normal" && onChunk) {
-                // TỐI ƯU HÓA: Lấy toàn bộ mảng chunks tích lũy từ baseProvider
-                const rawChunks = await this.parseSSE(res, onChunk);
+                const streamResult = await this.parseSSE(res, onChunk);
+                const rawChunks = streamResult.chunks;
+                const toolCalls = streamResult.toolCalls;
+
+                if (toolCalls && toolCalls.length > 0) {
+                    const functionCalls = toolCalls.map(tc => {
+                        let argsObj = {};
+                        try {
+                            argsObj = JSON.parse(tc.function.arguments || "{}");
+                        } catch (e) {}
+                        return { name: tc.function.name, args: argsObj, id: tc.id }; // NẠP LẠI ID
+                    });
+
+                    return {
+                        overallTone: "neutral",
+                        segments: [{ tone: "neutral", message: "..." }],
+                        functionCalls: functionCalls,
+                        raw: rawChunks
+                    };
+                }
                 return { raw: rawChunks };
             }
 
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
             if (!choice) throw new Error("Choice empty from provider.");
+
+            if (choice.tool_calls && choice.tool_calls.length > 0) {
+                const functionCalls = choice.tool_calls.map(tc => {
+                    let argsObj = {};
+                    try {
+                        argsObj = JSON.parse(tc.function.arguments || "{}");
+                    } catch (e) {}
+                    return { name: tc.function.name, args: argsObj, id: tc.id }; // NẠP LẠI ID
+                });
+
+                let thoughts = choice.reasoning_content || "";
+                let textContent = choice.content || "";
+
+                return {
+                    overallTone: "neutral",
+                    segments: [{ tone: "neutral", message: "..." }],
+                    functionCalls: functionCalls,
+                    precedingThoughts: thoughts,
+                    precedingText: textContent,
+                    usage: { total_tokens: data.usage?.total_tokens },
+                    raw: data
+                };
+            }
 
             if (chatMode === "normal") {
                 let textContent = choice.content || "";
@@ -181,22 +220,6 @@ class OpenAIProvider extends BaseProvider {
                 return {
                     overallTone: "neutral",
                     segments: segments,
-                    usage: { total_tokens: data.usage?.total_tokens },
-                    raw: data
-                };
-            }
-
-            if (choice.tool_calls && choice.tool_calls.length > 0) {
-                const functionCalls = choice.tool_calls.map(tc => {
-                    const argsObj = JSON.parse(tc.function.arguments || "{}");
-                    const argsArray = this.convertArgsObjectToArray(tc.function.name, argsObj);
-                    return { name: tc.function.name, args: argsArray };
-                });
-
-                return {
-                    overallTone: "neutral",
-                    segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls,
                     usage: { total_tokens: data.usage?.total_tokens },
                     raw: data
                 };
@@ -225,13 +248,10 @@ class OpenAIProvider extends BaseProvider {
             return parsed;
         } catch (error) {
             log.alert("Error sending message to OpenAI", error);
-            return {
-                overallTone: "neutral",
-                segments: [{ tone: "neutral", message: "Gặp sự cố khi gửi tín hiệu đến OpenAI provider." }],
-                functionCalls: null
-            };
+            throw error;
         }
     }
+
 
     async dailySummary(prompt) {
         log.debug("OpenAI dailySummary initiated");
@@ -339,6 +359,20 @@ class OpenAIProvider extends BaseProvider {
                 improvementRoom: []
             };
         }
+    }
+
+    mapToolsToOpenAI(toolList) {
+        if (!toolList || toolList.length === 0) return [];
+        return toolList.map(tool => {
+            return {
+                type: "function",
+                function: { 
+                    name: tool.name, 
+                    description: tool.description,
+                    parameters: tool.inputSchema || { type: "object", properties: {} }
+                }
+            };
+        });
     }
 }
 

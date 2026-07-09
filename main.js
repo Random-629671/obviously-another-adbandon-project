@@ -35,9 +35,10 @@ function sendLogToUI(logMessage) {
     }
 }
 
-function sendChatMessageToUI(sender, message) {
+function sendChatMessageToUI(sender, message, meta) {
     if (mainWindow && mainWindow.webContents) {
-        mainWindow.webContents.send('bot-response', { type: sender, message: message });
+        // CHUYỂN TIẾP meta chứa filename để renderer so khớp cửa sổ hoạt động
+        mainWindow.webContents.send('bot-response', { type: sender, message: message, meta: meta });
 
         if (sender == 'bot' && message && Array.isArray(message)) {
             const fullMsg = message.map(seg => seg.message).join(' ');

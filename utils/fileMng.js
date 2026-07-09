@@ -1,10 +1,18 @@
+/**
+ * utils/fileMng.js
+ * Quản lý tệp tin và cơ sở dữ liệu lịch sử phiên trò chuyện
+ */
+
 const fs = require('fs-extra');
 const path = require('path');
 const log = require('./logger.js');
+const mediaUploader = require('./mediaUploader.js');
+const crypto = require('crypto');
 
 const DATA_PATH = path.join(__dirname, '../data');
 const PROMPT_PATH = path.join(DATA_PATH, 'prompt'); 
 const HISTORY_SESSION_PATH = path.join(DATA_PATH, 'history');
+const HISTORY_MEDIA_PATH = path.join(HISTORY_SESSION_PATH, 'media');
 const HISTORY_LITE_PATH = path.join(PROMPT_PATH, 'history_lite.json');
 const INTEREST_PATH = path.join(PROMPT_PATH, 'interest.json');
 const PERSONA_PATH = path.join(PROMPT_PATH, 'persona.json');
@@ -13,6 +21,79 @@ const CONFIG_PATH = path.join(__dirname, '../config.json');
 
 let currentSessionHistoryPath = null;
 let activeSessionCache = null;
+
+const sanitizeFileName = (name) => name.replace(/[^a-zA-Z0-9.-]/g, '_');
+
+async function saveMediaAttachments(sessionId, attachments) {
+    if (!attachments || attachments.length === 0) return [];
+
+    const savedAttachments = [];
+    for (let i = 0; i < attachments.length; i++) {
+        const att = attachments[i];
+        
+        // Nếu đính kèm đã có hash và không có dữ liệu thô, giữ nguyên (re-loaded turn)
+        if (att.hash && !att.data && !att.text) {
+            savedAttachments.push(att);
+            continue;
+        }
+
+        const content = att.data || att.text || '';
+        const isBinary = att.type === 'image' || att.type === 'video';
+        let hash = null;
+        let cloudUrl = att.cloudUrl || null;
+
+        if (content) {
+            // Tính toán hash SHA-256 từ nội dung tệp tin đính kèm
+            const buffer = isBinary ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf8');
+            hash = crypto.createHash('sha256').update(buffer).digest('hex');
+
+            // Tự động tải lên đám mây đối với tệp nhị phân (Ảnh/Video)
+            if (isBinary) {
+                try {
+                    cloudUrl = await mediaUploader.uploadIfNeeded(buffer, att.name || 'file', att.mimeType);
+                } catch (uploadErr) {
+                    log.warn(`[File Manager] Không thể tải tệp tin lên Cloud: ${att.name || 'unnamed'}. Lỗi: ${uploadErr.message}`);
+                }
+            }
+        }
+
+        // Lưu trữ thông tin đính kèm kèm theo mã băm (hash) thay vì refPath cục bộ
+        savedAttachments.push({
+            type: att.type,
+            name: att.name,
+            mimeType: att.mimeType,
+            hash: hash,
+            data: att.data,
+            text: att.text,
+            cloudUrl: cloudUrl
+        });
+    }
+    return savedAttachments;
+}
+
+async function loadMediaAttachments(attachments) {
+    // Không đọc hoặc tải tệp đa phương tiện từ ổ cứng nữa vì hệ thống sẽ hiển thị trực tiếp bằng cloudUrl
+    // Các tệp văn bản (Text attachments) vẫn giữ nội dung trực tiếp trong cấu trúc JSON của turn
+    return attachments;
+}
+
+function stripAttachmentData(sessionData) {
+    const copy = JSON.parse(JSON.stringify(sessionData));
+    if (copy && copy.turns) {
+        for (const turn of copy.turns) {
+            if (turn.attachments) {
+                for (const att of turn.attachments) {
+                    // CHỈ loại bỏ base64 khi tệp tin đã có mã băm và có liên kết tải trực tiếp cloudUrl
+                    if (att.hash && att.cloudUrl && (att.type === 'image' || att.type === 'video')) {
+                        delete att.data;
+                        delete att.text;
+                    }
+                }
+            }
+        }
+    }
+    return copy;
+}
 
 async function readJsonSafely(filePath, defaultValue = null) {
     log.debug(`readJsonSafely reading from: ${filePath}`);
@@ -200,6 +281,7 @@ async function writeConfigFile(filename, data) {
 
 async function initSessionHistory(sessionId, modelParam = {}, systemInstruction = "", filename = null) {
     await fs.ensureDir(HISTORY_SESSION_PATH);
+    await fs.ensureDir(HISTORY_MEDIA_PATH);
     
     if (filename) {
         currentSessionHistoryPath = path.join(HISTORY_SESSION_PATH, filename);
@@ -222,10 +304,16 @@ async function initSessionHistory(sessionId, modelParam = {}, systemInstruction 
             turns: []
         };
         await fs.writeJson(currentSessionHistoryPath, initialStructure, { spaces: 2 });
-        activeSessionCache = initialStructure; // Lưu cấu trúc mới vào cache
+        activeSessionCache = initialStructure;
     } else {
-        // Nạp sẵn dữ liệu cũ từ tệp lên cache RAM
         activeSessionCache = await readJsonSafely(currentSessionHistoryPath);
+        if (activeSessionCache && activeSessionCache.turns) {
+            for (const turn of activeSessionCache.turns) {
+                if (turn.attachments) {
+                    await loadMediaAttachments(turn.attachments);
+                }
+            }
+        }
     }
     log.info(`Active session path registered to: ${currentSessionHistoryPath}`);
 }
@@ -242,24 +330,41 @@ async function appendTurnToSession(sessionId, turn) {
         filePath = path.join(HISTORY_SESSION_PATH, `${today}_${timestampStr}_${sessionId}.json`);
         currentSessionHistoryPath = filePath;
     }
-    log.debug(`appendTurnToSession called for sessionId: ${sessionId}, turn: ${JSON.stringify(turn)}`);
+    
+    // TRUYỀN THAM SỐ ĐỘC LẬP ĐỂ LOGGER TỰ ĐỘNG CẮT BỚT BASE64 TRONG TỆP LOG
+    log.debug(`appendTurnToSession called for sessionId: ${sessionId}`, turn);
+    
     try {
         await fs.ensureDir(HISTORY_SESSION_PATH);
         let data;
-        // TỐI ƯU HÓA: Sử dụng cache RAM nếu trùng khớp đường dẫn, loại bỏ việc đọc file trùng lặp
         if (activeSessionCache && currentSessionHistoryPath === filePath) {
             data = activeSessionCache;
         } else {
             data = await readJsonSafely(filePath, { title: "New Conversation", modelParam: {}, systemInstruction: "", turns: [] });
+            if (data.turns) {
+                for (const t of data.turns) {
+                    if (t.attachments) {
+                        await loadMediaAttachments(t.attachments);
+                    }
+                }
+            }
         }
-        data.turns.push(turn);
-        activeSessionCache = data; // Cập nhật cache RAM
+        
+        turn.attachments = await saveMediaAttachments(sessionId, turn.attachments);
+        
+        // CHUẨN HÓA: Chỉ loại bỏ dữ liệu base64 cục bộ khi tệp tin đã được upload thành công lên cloudUrl
+        const cleanTurn = stripAttachmentData({ turns: [turn] }).turns[0];
+        
+        // Đẩy lượt chat đã dọn sạch Base64 vào Cache để tối ưu hóa bộ nhớ RAM
+        data.turns.push(cleanTurn);
+        activeSessionCache = data;
+        
+        // Tiến hành ghi trực tiếp xuống tệp tin lịch sử mà không lo phình dung lượng
         await fs.writeJson(filePath, data, { spaces: 2 });
     } catch (error) {
         log.alert('Error writing turn to session history:', error);
     }
 }
-
 
 async function readHistorySession(filenameOrId) {
     log.debug(`readHistorySession request for: ${filenameOrId}`);
@@ -272,21 +377,25 @@ async function readHistorySession(filenameOrId) {
         } else {
             try {
                 const files = await fs.readdir(HISTORY_SESSION_PATH);
-                const matchedFile = files.find(f => f.includes(filenameOrId) && f.endsWith('.json'));
+                const matchedFile = files.find(f => f.includes(filenameOrId));
                 if (matchedFile) {
                     filePath = path.join(HISTORY_SESSION_PATH, matchedFile);
                 } else {
-                    const today = formatDate();
-                    filePath = path.join(HISTORY_SESSION_PATH, `${today}_00-00-00_${filenameOrId}.json`);
+                    filePath = path.join(HISTORY_SESSION_PATH, filenameOrId);
                 }
             } catch (e) {
-                const today = formatDate();
-                filePath = path.join(HISTORY_SESSION_PATH, `${today}_00-00-00_${filenameOrId}.json`);
+                filePath = path.join(HISTORY_SESSION_PATH, filenameOrId);
             }
         }
     }
     const sessionData = await readJsonSafely(filePath);
-    // Đồng bộ cache RAM nếu tệp được đọc trùng khớp với session đang hoạt động
+    if (sessionData && sessionData.turns) {
+        for (const turn of sessionData.turns) {
+            if (turn.attachments) {
+                await loadMediaAttachments(turn.attachments);
+            }
+        }
+    }
     if (currentSessionHistoryPath === filePath) {
         activeSessionCache = sessionData;
     }
@@ -296,10 +405,20 @@ async function readHistorySession(filenameOrId) {
 async function writeHistorySession(filename, data) {
     log.debug(`writeHistorySession writing to session file: ${filename}`);
     const filePath = path.join(HISTORY_SESSION_PATH, filename);
-    if (currentSessionHistoryPath === filePath) {
-        activeSessionCache = data; // Đồng bộ cache RAM khi có tác vụ ghi ngoài (rerun/delete/branch)
+    if (data && data.turns) {
+        const parts = filename.replace('.json', '').split('_');
+        const sessionId = parts[parts.length - 1] || 'loadedSession';
+        for (const turn of data.turns) {
+            if (turn.attachments) {
+                turn.attachments = await saveMediaAttachments(sessionId, turn.attachments);
+            }
+        }
     }
-    return writeJsonSafely(filePath, data);
+    if (currentSessionHistoryPath === filePath) {
+        activeSessionCache = data;
+    }
+    const dataToSave = stripAttachmentData(data);
+    return writeJsonSafely(filePath, dataToSave);
 }
 
 async function getHistorySessions() {
@@ -327,6 +446,11 @@ async function readFullHistory(today) {
         for (const file of files) {
             const data = await fs.readJson(file);
             if (data && data.turns) {
+                for (const turn of data.turns) {
+                    if (turn.attachments) {
+                        await loadMediaAttachments(turn.attachments);
+                    }
+                }
                 const turnsWithTimestamp = data.turns.map(turn => ({
                     role: turn.role,
                     text: turn.text,
@@ -354,6 +478,11 @@ async function readGlobalHistory() {
         for (const file of files) {
             const data = await fs.readJson(file);
             if (data && data.turns) {
+                for (const turn of data.turns) {
+                    if (turn.attachments) {
+                        await loadMediaAttachments(turn.attachments);
+                    }
+                }
                 const base = path.basename(file, '.json');
                 const parts = base.split('_');
                 const sessionId = parts[parts.length - 1] || 'unknown';
@@ -379,7 +508,7 @@ module.exports = {
     initSessionHistory,
     appendTurnToSession,
     readHistorySession,
-    writeHistorySession, // Thêm export
+    writeHistorySession,
     getHistorySessions,
     readFullHistory,
     readGlobalHistory,

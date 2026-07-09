@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const { marked } = require('marked');
 const hljs = require('highlight.js');
 
-// Định nghĩa cấu trúc Renderer tùy chỉnh tương thích API marked v12+ (nhận đối tượng token)
+// Định nghĩa cấu trúc Renderer tùy chỉnh tương thích API marked v12+
 const customRenderer = {
     code(token) {
         const code = token.text || "";
@@ -16,14 +16,13 @@ const customRenderer = {
                 highlighted = code;
             }
         } else {
-            try {
-                highlighted = hljs.highlightAuto(code).value;
-            } catch (__) {
-                highlighted = code;
-            }
+            // TỐI ƯU HÓA: Loại bỏ hoàn toàn hljs.highlightAuto để tránh block CPU chính khi gõ chữ
+            highlighted = code
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;");
         }
         
-        // Trả về khối pre chứa class hljs chuẩn để CSS tô màu sau đó
         return `<pre class="hljs markdown-code-block"><code class="language-${lang}">${highlighted}</code></pre>`;
     }
 };

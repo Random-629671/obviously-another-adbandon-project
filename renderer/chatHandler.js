@@ -8,8 +8,11 @@ let streamingBubble = null;
 const typeSpeed = 16;
 let currentAudio = null;
 let isRecording = false;
-let attachedMedia = null;
-let attachedFiles = []; 
+let attachedFiles = [];
+let responseQueue = [];
+let isProcessingQueue = false;
+let lastStreamUpdate = 0;
+let streamUpdateTimeout = null;
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -30,6 +33,14 @@ async function handleSend() {
             if (file.type === 'image') {
                 return {
                     type: 'image',
+                    name: file.name, // Đảm bảo truyền tên file để backend không bị fallback thành 'unnamed'
+                    mimeType: file.mimeType,
+                    data: file.data
+                };
+            } else if (file.type === 'video') {
+                return {
+                    type: 'video',
+                    name: file.name, // Truyền tên file video
                     mimeType: file.mimeType,
                     data: file.data
                 };
@@ -81,6 +92,13 @@ function updateAttachmentPreview() {
             const img = document.createElement('img');
             img.src = `data:${file.mimeType};base64,${file.data}`;
             chip.appendChild(img);
+        } else if (file.type === 'video') { // Render thẻ video tắt tiếng để làm ảnh xem trước
+            const video = document.createElement('video');
+            video.src = `data:${file.mimeType};base64,${file.data}`;
+            video.muted = true;
+            video.playsInline = true;
+            video.autoplay = false;
+            chip.appendChild(video);
         } else {
             const label = document.createElement('div');
             label.className = 'file-label';
@@ -103,9 +121,28 @@ function updateAttachmentPreview() {
 }
 
 async function handleFileAttachment(file) {
-    const isImage = file.type.startsWith('image/');
-    const isText = file.type.startsWith('text/') || 
-                   ['js', 'json', 'css', 'py', 'md', 'txt', 'html', 'cpp', 'c', 'sh', 'bat', 'ts'].includes(file.name.split('.').pop().toLowerCase());
+    const ext = file.name.split('.').pop().toLowerCase();
+    
+    // Kiểm tra thủ công các phần mở rộng phổ biến để phòng tránh MIME type bị rỗng từ OS
+    const imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'tiff'];
+    const videoExtensions = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'ogg', 'wmv', 'flv', '3gp'];
+    const textExtensions = ['js', 'json', 'css', 'py', 'md', 'txt', 'html', 'cpp', 'c', 'sh', 'bat', 'ts', 'jsx', 'tsx', 'ini', 'cfg', 'conf', 'yaml', 'yml'];
+
+    const isImage = file.type.startsWith('image/') || imageExtensions.includes(ext);
+    const isVideo = file.type.startsWith('video/') || videoExtensions.includes(ext);
+    const isText = file.type.startsWith('text/') || textExtensions.includes(ext);
+
+    // Xác định MIME type tương ứng
+    let mimeType = file.type;
+    if (!mimeType) {
+        if (isImage) {
+            mimeType = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+        } else if (isVideo) {
+            mimeType = ext === 'mov' ? 'video/quicktime' : `video/${ext}`;
+        } else if (isText) {
+            mimeType = 'text/plain';
+        }
+    }
 
     if (isImage) {
         return new Promise((resolve) => {
@@ -114,7 +151,21 @@ async function handleFileAttachment(file) {
                 attachedFiles.push({
                     type: 'image',
                     name: file.name,
-                    mimeType: file.type,
+                    mimeType: mimeType || 'image/jpeg',
+                    data: reader.result.split(',')[1]
+                });
+                resolve();
+            };
+            reader.readAsDataURL(file);
+        });
+    } else if (isVideo) {
+        return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                attachedFiles.push({
+                    type: 'video',
+                    name: file.name,
+                    mimeType: mimeType || 'video/mp4',
                     data: reader.result.split(',')[1]
                 });
                 resolve();
@@ -135,7 +186,7 @@ async function handleFileAttachment(file) {
             reader.readAsText(file);
         });
     } else {
-        alert(`Unsupported file type: ${file.name}. Only images and standard text files are supported.`);
+        alert(`Unsupported file type: ${file.name}. Only images, videos, and standard text files are supported.`);
     }
 }
 
@@ -173,6 +224,7 @@ function initDragAndDrop() {
 
 // Hoạt họa gõ chữ tối ưu: chạy theo cụm từ thay vì ký tự đơn để ngăn ngừa quá tải render DOM
 function typeMessage(text, isFirstSegment) {
+    const expectedSessionId = window.currentTypeSessionId; // Lưu vết token của phiên gõ hiện thời
     return new Promise(resolve => {
         const activeMsgText = wrappingbubble.querySelector('.message-text');
         
@@ -190,23 +242,35 @@ function typeMessage(text, isFirstSegment) {
             }
         }
 
-        // Tách văn bản thành mảng các từ và khoảng trắng để duyệt hoạt họa
         const words = text.split(/(\s+)/);
         let wordIndex = 0;
 
         function type() {
+            // HỦY NGAY LẬP TỨC hoạt họa gõ nếu người dùng đã chuyển phiên chat khác
+            if (window.currentTypeSessionId !== expectedSessionId) {
+                resolve();
+                return;
+            }
+
             if (wordIndex < words.length) {
                 wrappingbubble._accumulatedText += words[wordIndex];
                 wordIndex++;
-                activeMsgText.innerHTML = markdownToHTML(wrappingbubble._accumulatedText);
-                addCopyButtons(activeMsgText); // Cập nhật nút copy tức thời nếu có code block
+                
+                const currentWord = words[wordIndex - 1];
+                const isWhitespace = currentWord.trim() === "";
+                
+                // TỐI ƯU HÓA: Chỉ parse cú pháp Markdown đắt đỏ khi phát hiện khoảng trắng, hết câu, hoặc định kỳ mỗi 3 từ
+                if (isWhitespace || wordIndex === words.length || wordIndex % 3 === 0) {
+                    activeMsgText.innerHTML = markdownToHTML(wrappingbubble._accumulatedText);
+                }
                 
                 UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
                 
-                // Trì hoãn nhẹ hơn cho khoảng trắng, dài hơn cho từ ngữ
-                const wordDelay = words[wordIndex - 1].trim() === "" ? 5 : typeSpeed * 2.5;
+                const wordDelay = isWhitespace ? 5 : typeSpeed * 1.2;
                 setTimeout(type, wordDelay);
             } else {
+                activeMsgText.innerHTML = markdownToHTML(wrappingbubble._accumulatedText);
+                addCopyButtons(activeMsgText); // Thêm nút copy duy nhất 1 lần khi xong để tối ưu CPU
                 resolve();
             }
         }
@@ -236,13 +300,23 @@ async function processSegment(segments) {
 
     let isFirstSegment = true;
     for (const seg of normalMessages) {
+        const isMcp = seg.tone === "mcp-call" || seg.tone === "mcp-result" || 
+                      (typeof seg.message === "string" && (seg.message.startsWith('🛠️') || seg.message.startsWith('📥')));
+
+        if (isMcp) {
+            addChatMessage('bot', seg.message, null, thoughts, null, [], seg.id);
+            thoughts = ""; 
+            continue;
+        }
+
         if (!wrappingbubble) {
             let classificationClass = "";
-            if (seg.message.startsWith("[ERROR]")) classificationClass = "error";
-            else if (seg.message.startsWith("[WARNING]")) classificationClass = "warning";
-            else if (seg.message.startsWith("[INFO]")) classificationClass = "info";
+            if (seg.message && seg.message.startsWith("[ERROR]")) classificationClass = "error";
+            else if (seg.message && seg.message.startsWith("[WARNING]")) classificationClass = "warning";
+            else if (seg.message && seg.message.startsWith("[INFO]")) classificationClass = "info";
 
             wrappingbubble = addChatMessage('bot', '...', null, thoughts);
+            thoughts = ""; 
             
             if (classificationClass) {
                 wrappingbubble.classList.add(classificationClass);
@@ -254,7 +328,7 @@ async function processSegment(segments) {
             }
         }
 
-        let cleanText = seg.message;
+        let cleanText = seg.message || "";
         if (cleanText.startsWith("[ERROR]")) cleanText = cleanText.replace("[ERROR]", "").trim();
         else if (cleanText.startsWith("[WARNING]")) cleanText = cleanText.replace("[WARNING]", "").trim();
         else if (cleanText.startsWith("[INFO]")) cleanText = cleanText.replace("[INFO]", "").trim();
@@ -262,21 +336,76 @@ async function processSegment(segments) {
         await typeMessage(cleanText, isFirstSegment);
         isFirstSegment = false;
 
-        try {
-            if (currentAudio) currentAudio.pause();
-            const audioData = await window.electronAPI.synthesizeSpeech({ ...seg, message: cleanText });
-            if (audioData) await playAudio(audioData);
-        } catch (error) {
-            console.error("Failed to play: ", error);
-        }
+        // TTS được chạy bất đồng bộ để tránh việc block hoạt họa in chữ của đoạn chat sau đó
+        window.electronAPI.synthesizeSpeech({ ...seg, message: cleanText })
+            .then(audioData => {
+                if (audioData) {
+                    if (currentAudio) currentAudio.pause();
+                    return playAudio(audioData);
+                }
+            })
+            .catch(error => {
+                console.error("TTS Synthesis / Playback error:", error);
+            });
     }
 
     if (wrappingbubble) {
         const timeSpan = wrappingbubble.querySelector('.time');
         if (timeSpan) timeSpan.textContent = new Date().toLocaleTimeString();
+        wrappingbubble = null;
     }
-    wrappingbubble = null;
     updateTokenEstimate();
+}
+
+export function clearChatQueue() {
+    responseQueue = [];
+    isProcessingQueue = false;
+    wrappingbubble = null;
+    streamingBubble = null;
+    if (currentAudio) {
+        currentAudio.pause();
+        currentAudio = null;
+    }
+    if (streamUpdateTimeout) {
+        clearTimeout(streamUpdateTimeout);
+        streamUpdateTimeout = null;
+    }
+    // Tăng mã token session gõ để hủy các luồng typeMessage cũ đang chạy bất đồng bộ
+    window.currentTypeSessionId = (window.currentTypeSessionId || 0) + 1;
+}
+
+function requestStreamRender() {
+    if (streamUpdateTimeout) return;
+    
+    const now = Date.now();
+    const renderDelay = Math.max(0, 60 - (now - lastStreamUpdate)); // Giới hạn tần suất render DOM tối đa ~16 FPS để giảm tải CPU
+    
+    streamUpdateTimeout = setTimeout(() => {
+        streamUpdateTimeout = null;
+        lastStreamUpdate = Date.now();
+        
+        if (!streamingBubble) return;
+        
+        // Render khối tin nhắn chính
+        const activeMsgText = streamingBubble.querySelector('.message-text');
+        if (activeMsgText && streamingBubble._accumulatedText !== undefined) {
+            if (activeMsgText.textContent === "...") {
+                activeMsgText.textContent = "";
+            }
+            activeMsgText.innerHTML = markdownToHTML(streamingBubble._accumulatedText);
+            if (streamingBubble._accumulatedText.startsWith("[ERROR]")) {
+                streamingBubble.classList.add('error');
+            }
+        }
+        
+        // Render khối suy nghĩ (Thinking)
+        const thoughtContent = streamingBubble.querySelector('.thought-content');
+        if (thoughtContent && streamingBubble._accumulatedThoughts !== undefined) {
+            thoughtContent.innerHTML = markdownToHTML(streamingBubble._accumulatedThoughts);
+        }
+        
+        UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+    }, renderDelay);
 }
 
 function handleStreamingChunk(seg) {
@@ -285,12 +414,15 @@ function handleStreamingChunk(seg) {
             const timeSpan = streamingBubble.querySelector('.time');
             if (timeSpan) timeSpan.textContent = new Date().toLocaleTimeString();
 
-            // Kết xuất định dạng lần cuối hoàn chỉnh khi luồng stream kết thúc
             const activeMsgText = streamingBubble.querySelector('.message-text');
             if (activeMsgText) {
-                const finalContent = streamingBubble._accumulatedText || activeMsgText.textContent;
-                activeMsgText.innerHTML = markdownToHTML(finalContent);
-                addCopyButtons(activeMsgText);
+                const finalContent = streamingBubble._accumulatedText || "";
+                if (!finalContent.trim()) {
+                    streamingBubble.remove();
+                } else {
+                    activeMsgText.innerHTML = markdownToHTML(finalContent);
+                    addCopyButtons(activeMsgText);
+                }
             }
 
             const thoughtContainer = streamingBubble.querySelector('.thought-container');
@@ -306,6 +438,15 @@ function handleStreamingChunk(seg) {
         streamingBubble = null;
         updateTokenEstimate();
         initHistory();
+
+        // Tự động nạp lại lịch sử phiên để gán các nút thao tác nhanh dựa vào index thực tế
+        if (window.currentActiveFilename) {
+            loadSessionToChat(window.currentActiveFilename);
+        }
+        return;
+    }
+
+    if (seg.message === "...") {
         return;
     }
 
@@ -317,8 +458,8 @@ function handleStreamingChunk(seg) {
         
         streamingBubble = addChatMessage('bot', '');
         const activeMsgText = streamingBubble.querySelector('.message-text');
-        activeMsgText.textContent = "";
-        streamingBubble._accumulatedText = ""; // Biến lưu trữ văn bản thô
+        activeMsgText.textContent = "...";
+        streamingBubble._accumulatedText = "";
     }
 
     if (seg.isThought) {
@@ -347,10 +488,11 @@ function handleStreamingChunk(seg) {
             streamingBubble.insertBefore(thoughtContainer, streamingBubble.firstChild);
         }
         
-        thoughtContent.textContent += seg.message;
-        // Định dạng Markdown thời gian thực cho Thoughts
-        thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent);
-        addCopyButtons(thoughtContent);
+        if (!streamingBubble._accumulatedThoughts) {
+            streamingBubble._accumulatedThoughts = "";
+        }
+        streamingBubble._accumulatedThoughts += seg.message;
+        thoughtContent.innerHTML = markdownToHTML(streamingBubble._accumulatedThoughts);
     } else {
         const thoughtContainer = streamingBubble.querySelector('.thought-container');
         if (thoughtContainer && !thoughtContainer.classList.contains('collapsed')) {
@@ -367,10 +509,8 @@ function handleStreamingChunk(seg) {
             if (activeMsgText.textContent === "...") {
                 activeMsgText.textContent = "";
             }
-            // Tích lũy văn bản stream và liên tục định dạng HTML thời gian thực thay vì đợi kết thúc
             streamingBubble._accumulatedText += seg.message;
             activeMsgText.innerHTML = markdownToHTML(streamingBubble._accumulatedText);
-            addCopyButtons(activeMsgText); // Tạo nút copy tức thời khi các khối code đang xuất hiện
 
             if (streamingBubble._accumulatedText.startsWith("[ERROR]")) {
                 streamingBubble.classList.add('error');
@@ -407,7 +547,30 @@ async function loadChatHistory() {
     }
 }
 
+async function handleIncomingResponse(message) {
+    responseQueue.push(message);
+    if (!isProcessingQueue) {
+        isProcessingQueue = true;
+        while (responseQueue.length > 0) {
+            const nextMsg = responseQueue.shift();
+            try {
+                await processSegment(nextMsg);
+            } catch (err) {
+                console.error("Error processing queue segment:", err);
+            }
+        }
+        isProcessingQueue = false;
+
+        // Tự động nạp lại lịch sử phiên ở chế độ Neuro (non-stream) để hiển thị các nút thao tác nhanh
+        if (window.currentActiveFilename) {
+            loadSessionToChat(window.currentActiveFilename);
+        }
+    }
+}
+
 export async function loadSessionToChat(filename) {
+    clearChatQueue();
+
     window.currentActiveFilename = filename;
 
     UIElements.chatWindow.innerHTML = '<div style="text-align: center; margin: 20px; color: #b9bbbe;">Loading session...</div>';
@@ -482,10 +645,21 @@ export async function loadSessionToChat(filename) {
             return;
         }
 
-        const sender = turn.role === 'model' ? 'bot' : 'user';
+        const sender = (turn.role === 'model' || turn.role === 'system') ? 'bot' : 'user';
         const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
         
-        addChatMessage(sender, textToDisplay, turn.createTime, thoughtsBuffer.trim(), index, turnAttachments);
+        // Nạp đầy đủ toolCalls và toolResult của turn lịch sử vào giao diện
+        addChatMessage(
+            sender, 
+            textToDisplay, 
+            turn.createTime, 
+            thoughtsBuffer.trim(), 
+            index, 
+            turnAttachments,
+            null, // callId
+            turn.toolCalls,
+            turn.toolResult
+        );
         thoughtsBuffer = "";
     });
 
@@ -593,8 +767,30 @@ export async function initChat() {
         }
     };
 
-    window.electronAPI.onBotResponse(({ type, message }) => {
+    window.electronAPI.onBotResponse(({ type, message, meta }) => {
+        if (type === 'error') {
+            // Chặn lỗi in nhầm từ các phiên cũ đang chạy nền
+            if (meta && meta.filename && window.currentActiveFilename && meta.filename !== window.currentActiveFilename) {
+                return;
+            }
+
+            if (wrappingbubble) {
+                wrappingbubble.remove();
+                wrappingbubble = null;
+            }
+            
+            alert(`[System Error] ${message}`);
+            addChatMessage('bot', `[ERROR] ${message}`);
+            return;
+        }
+
         if (type !== 'bot') return;
+
+        // CHỐNG STREAMING CHÉO: Chặn in chữ nếu session của phản hồi không khớp với session đang xem
+        if (meta && meta.filename && window.currentActiveFilename && meta.filename !== window.currentActiveFilename) {
+            console.log(`Ignoring response from inactive session: ${meta.filename}`);
+            return;
+        }
 
         if (typeof message === 'string') {
             if (message === '...') {
@@ -612,7 +808,7 @@ export async function initChat() {
             return;
         }
 
-        processSegment(message);
+        handleIncomingResponse(message);
     });
 
     loadChatHistory();

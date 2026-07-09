@@ -56,29 +56,14 @@ async function verifyPythonLibs(pythonEnv) {
     log("Verifying Python libraries...");
     const checkScriptPath = path.join(ROOT_DIR, 'verify_libs_temp.py');
     
+    // Rút gọn kịch bản kiểm tra: chỉ kiểm tra nhanh việc import của các thư viện AI thiết yếu
     const checkScript = `
 import sys
 try:
-    print("Checking core libraries...")
-    import torch
-    import torchaudio
-    import numpy
-    import soundfile
-    
-    print("Checking AI libraries...")
-    import faster_whisper
-    import huggingface_hub
-    
-    # Piper python binding (thường là package 'piper-tts', module 'piper')
-    import piper
-    
-    print("All libraries imported successfully.")
+    import torch, faster_whisper, piper
     sys.exit(0)
 except ImportError as e:
     print(f"MISSING LIBRARY: {e}")
-    sys.exit(1)
-except Exception as e:
-    print(f"ERROR: {e}")
     sys.exit(1)
 `;
     fs.writeFileSync(checkScriptPath, checkScript);
@@ -95,9 +80,24 @@ except Exception as e:
 }
 
 (async () => {
+    let proxyProcess = null;
     try {
         log("=== SYSTEM CHECK & LAUNCH ===");
 
+        // ─── KHỞI CHẠY MCP PROXY SONG SONG ĐỂ TỐI ƯU HÓA THỜI GIAN KHỞI ĐỘNG ───
+        log("Starting MCP Proxy Server in parallel background process...");
+        const proxyPath = path.join(ROOT_DIR, 'utils', 'mcpProxy.js');
+        proxyProcess = spawn('node', [proxyPath], {
+            stdio: 'inherit',
+            cwd: ROOT_DIR,
+            shell: false
+        });
+
+        proxyProcess.on('error', (err) => {
+            console.error("[LAUNCHER ERROR] Failed to spawn MCP Proxy server:", err.message);
+        });
+
+        // Tiếp tục các tác vụ cấu hình hệ thống
         if (!(await verifyNodeModules())) {
             log("Installing Node modules...");
             await new Promise((resolve, reject) => {
@@ -174,7 +174,6 @@ except Exception as e:
             log("Missing active AI Models. Downloading via Python Script...");
             const dlScriptPath = path.join(ROOT_DIR, 'dl_models_temp.py');
             
-            // Xây dựng script tải dựa theo thiết lập thực tế
             let downloadSteps = '';
             if (needsSttDownload) {
                 downloadSteps += `
@@ -221,10 +220,12 @@ print("Download sequence finished.")
 
             app.on('close', (code) => {
                 log(`Headless Server closed (Code: ${code})`);
+                try { if (proxyProcess) proxyProcess.kill(); } catch (e) {} 
                 process.exit(code);
             });
         } else {
             if (!fs.existsSync(ELECTRON_PATH)) {
+                try { if (proxyProcess) proxyProcess.kill(); } catch (e) {}
                 throw new Error(`Electron binary missing at: ${ELECTRON_PATH}. Re-run npm install.`);
             }
 
@@ -237,12 +238,14 @@ print("Download sequence finished.")
 
             app.on('close', (code) => {
                 log(`Application closed (Code: ${code})`);
+                try { if (proxyProcess) proxyProcess.kill(); } catch (e) {} 
                 process.exit(code);
             });
         }
 
     } catch (err) {
         console.error("\n[CRITICAL ERROR]", err);
+        try { if (proxyProcess) proxyProcess.kill(); } catch (e) {}
         console.log("Press any key to exit...");
         process.stdin.setRawMode(true);
         process.stdin.resume();

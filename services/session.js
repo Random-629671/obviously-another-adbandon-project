@@ -7,6 +7,7 @@ class Session {
         this.sessionId = existingSessionId || nanoid(16);
         this.lastMessageTime = new Date();
         this.turns = [];
+        this.filename = filename; // Lưu vết tên file tương ứng của session
         
         this.isInited = this.init(filename);
         log.info(`Session ${this.sessionId} initialized.`);
@@ -20,12 +21,16 @@ class Session {
         }
     }
 
-    async addTurn(role, text, isThought = false, attachments = []) {
+    async addTurn(role, text, isThought = false, attachments = [], toolCalls = null, toolResult = null) {
         await this.isInited;
 
         const turn = {
             attachments, text, role, createTime: new Date().toISOString(), isThought
-        }
+        };
+
+        // Lưu thông tin gọi/kết quả hàm native trực tiếp vào lượt hội thoại lịch sử
+        if (toolCalls) turn.toolCalls = toolCalls;
+        if (toolResult) turn.toolResult = toolResult;
 
         this.turns.push(turn);
         

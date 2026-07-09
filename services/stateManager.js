@@ -1,6 +1,5 @@
 const fileManager = require('../utils/fileMng.js');
 const log = require('../utils/logger.js');
-const functionList = require('../externalFunction/functionEntry.js');
 
 let state = {};
 
@@ -12,7 +11,6 @@ async function loadInitState() {
     state.notebook = await fileManager.readNotebook();
     state.example = await fileManager.readExample();
     state.config = await fileManager.readConfig();
-    state.functionList = functionList;
     log.info("Initial state loaded.");
 
     if (!state.persona) {
@@ -41,9 +39,6 @@ async function reloadState(key) {
             break;
         case 'config':
             state.config = await fileManager.readConfig();
-            break;
-        case 'functionList':
-            state.functionList = functionList;
             break;
         default:
             log.warn(`Unknown state key: ${key}`);

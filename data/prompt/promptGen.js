@@ -1,52 +1,3 @@
-function getToolIndex(toolList) {
-    if (!toolList || toolList.length === 0) {
-        return "No tools are available.";
-    }
-
-    let toolIns = [];
-
-    function getProp(prop, required, indent) {
-        let lines = [];
-        for (const param in prop) {
-            const detail = prop[param];
-            const requiredTag = required.includes(param) ? "(required)" : "(optional)";
-            let des = detail.description || '';
-
-            if (detail.enum) {
-                des += ` (Must be one of: ${detail.enum.join(', ')})`;
-            }
-
-            lines.push(" ".padStart(indent) + `- \'${param}\' [${detail.type}] ${requiredTag}: ${des}`);
-            
-            if ((detail.type == "OBJECT" || detail.type == "ARRAY") && detail.properties) {
-                const nestedReq = detail.required || [];
-                const nestedLine = getProp(detail.properties, nestedReq, indent + 2);
-                lines.push(nestedLine);
-            }
-        }
-        return lines.join("\n");
-    }
-
-    for (const tool of toolList) {
-        const calleg = tool.parameters ? tool.parameters.call ? "(" + tool.parameters.call + ")" : "" : "";
-        let name = tool.name + calleg;
-        toolIns.push(`Function name: ${name}`);
-        toolIns.push(`Description: ${tool.description}`);
-        toolIns.push("Parameters:");
-
-        if (!tool.parameters || !tool.parameters.properties) {
-            toolIns.push("  - None");
-        } else {
-            const prop = tool.parameters.properties;
-            const required = tool.parameters.required || [];
-            toolIns.push(getProp(prop, required, 2));
-        }
-        toolIns.push("-------------");
-    }
-
-    return toolIns.join("\n");
-}
-
 function getEmotionIndex(persona) {
     if (!persona.emotions || Object.keys(persona.emotions).length === 0) {
         return "No emotions are available.";
@@ -62,7 +13,7 @@ function getEmotionIndex(persona) {
     return emotionIns.join("\n");
 }
 
-function getSystemInstruction(persona, historyLite, interestData, notebook, toolList, example, chatMode = "neuro", isNativeTools = false) {
+function getSystemInstruction(persona, historyLite, interestData, notebook, example, chatMode = "neuro") {
     const regularName = notebook?.user?.regularname || "User";
     const relationship = notebook?.user?.relationship || "friend";
 
@@ -115,19 +66,12 @@ Output schema explanation:
     + tone: The mood of that chunk of the message.
     + delay: A waiting delay between each message to make the conversation more realistic. 
     + message: The actual text for that part of response.
-- functionCalls: This field is an array of objects for when you need to use an external function. If no tool is needed, this should be null. Each object in the array represents one function call and must contain:
-    + name: The name of function to call.
-    + args: An object of the specific value should be passed as parameters to that function.
+- functionCalls: Deprecated field, do not use text-based function structures. Rely on native model tools instead.
 
 You can put emotion into the overall response and each segment. Each emotion has a set of behaviors that you can follow:
-${getEmotionIndex(persona)}`;
+${getEmotionIndex(persona)}
 
-    if (!isNativeTools) {
-        instruction += `\n\nThere is a list of external functions you can use manually:
-${getToolIndex(toolList)}`;
-    }
-
-    instruction += `\n\nWhile interacting with the user, you should watch the user's response and adapt to it without breaking your persona.
+While interacting with the user, you should watch the user's response and adapt to it without breaking your persona.
 Tone adaptation rules:
 1. Detect user's sentiment (positive, neutral, negative, excited, frustrated).
 2. Detect intensity (low, medium, high).

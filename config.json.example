@@ -33,11 +33,57 @@
       "model": "minimaxai/minimax-m3"
     }
   },
+  "media_uploader": {
+    "enabled": true,
+    "provider": "dropbox",
+    "dropbox": {
+      "accessToken": "YOUR_DROPBOX_ACCESS_TOKEN",
+      "clientId": "YOUR_DROPBOX_APP_KEY",
+      "clientSecret": "YOUR_DROPBOX_APP_SECRET",
+      "refreshToken": "YOUR_DROPBOX_REFRESH_TOKEN"
+    },
+    "google_drive": {
+      "serviceAccountKey": {
+        "type": "service_account",
+        "project_id": "your-project-id",
+        "private_key_id": "your-private-key-id",
+        "private_key": "-----BEGIN PRIVATE KEY-----\nYOUR_PRIVATE_KEY_HERE\n-----END PRIVATE KEY-----\n",
+        "client_email": "your-service-account-email@your-project.iam.gserviceaccount.com"
+      },
+      "folderId": "YOUR_OPTIONAL_GOOGLE_DRIVE_FOLDER_ID"
+    }
+  },
   "tts": {
     "enabled": false,
     "model": "piper"
   },
   "stt": {
     "enabled": false
+  },
+  "mcpServers": {
+    "filesystem_ext": {
+      "command": "node",
+      "args": [
+        "D:\\Projects\\fs-ext\\index.js"
+      ]
+    },
+    "exa": {
+      "type": "sse",
+      "url": "https://mcp.exa.ai/mcp"
+    },
+    "fetch": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch"
+      ]
+    },
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "L:\\LLMSandbox"
+      ]
+    }
   }
 }

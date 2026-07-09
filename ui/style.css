@@ -795,3 +795,82 @@ pre:hover .copy-code-btn {
 .hljs-strong {
   font-weight: bold;
 }
+
+/* MCP CALL AND RESULT SPECIAL BLOCKS */
+.mcp-container {
+    width: 75%;
+    background: rgba(230, 126, 34, 0.05);
+    border-left: 3px solid #e67e22;
+    padding: 8px 12px;
+    margin-bottom: 6px;
+    border-radius: 0 8px 8px 0;
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    line-height: 1.4;
+    box-sizing: border-box;
+}
+.mcp-container.result {
+    background: rgba(46, 204, 113, 0.05);
+    border-left: 3px solid #2ecc71;
+}
+.mcp-header {
+    font-weight: bold;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.mcp-content {
+    color: var(--text-normal);
+}
+.mcp-content pre {
+    background: rgba(0, 0, 0, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    margin: 4px 0 0 0;
+}
+
+/* VIDEO ATTACHMENT DISPLAY */
+.bubble-attachment-video {
+    height: 150px; 
+    width: auto;
+    max-width: 250px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    display: block;
+    background: black;
+}
+.bubble-attachment-video video {
+    height: 100%;
+    width: 100%;
+    object-fit: cover; 
+    display: block;
+}
+
+.mcp-result-preview {
+    margin-top: 8px;
+    background: rgba(46, 204, 113, 0.05);
+    border: 1px dashed rgba(46, 204, 113, 0.3);
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 12px;
+    font-family: var(--font-mono);
+    max-height: 200px;
+    overflow-y: auto;
+}
+.mcp-preview-header {
+    font-weight: bold;
+    color: #2ecc71;
+    margin-bottom: 4px;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.mcp-preview-body {
+    color: var(--text-normal);
+}
+.mcp-preview-body pre {
+    background: rgba(0, 0, 0, 0.25) !important;
+    margin: 4px 0 0 0 !important;
+    border: 1px solid rgba(255, 255, 255, 0.03);
+}

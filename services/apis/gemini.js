@@ -78,10 +78,8 @@ class GeminiProvider extends BaseProvider {
                 this.state.historyLite,
                 this.state.interestData,
                 this.state.notebook,
-                this.toolList,
                 this.state.example,
-                chatMode,
-                this.capacity.isNativeTools
+                chatMode
             );
 
             const combinedTurns = this.combineSequentialTurns([...historyTurns, ...prompt], this.capacity.isMultimodal);
@@ -106,6 +104,11 @@ class GeminiProvider extends BaseProvider {
                 };
             }
 
+            const geminiTools = this.capacity.isNativeTools ? this.mapToolsToGemini(this.toolList) : [];
+            if (geminiTools && geminiTools.length > 0) {
+                config.tools = [{ functionDeclarations: geminiTools }];
+            }
+
             if (chatMode === "neuro") {
                 config.responseMimeType = 'application/json';
                 config.responseSchema = {
@@ -127,11 +130,6 @@ class GeminiProvider extends BaseProvider {
                     },
                     required: ["overallTone", "segments"]
                 };
-
-                const geminiTools = this.capacity.isNativeTools ? this.mapToolsToGemini(this.toolList) : [];
-                if (geminiTools && geminiTools.length > 0) {
-                    config.tools = [{ functionDeclarations: geminiTools }];
-                }
             }
 
             if (this.modelParams) {
@@ -165,11 +163,18 @@ class GeminiProvider extends BaseProvider {
                     contents: contents,
                     config: config
                 });
-                const rawChunks = []; // Tích lũy chunk dữ liệu thô
+                const rawChunks = [];
+                let nativeCalls = [];
                 for await (const chunk of responseStream) {
                     rawChunks.push(chunk);
+                    if (chunk.functionCalls) {
+                        nativeCalls.push(...chunk.functionCalls);
+                    }
                     if (chunk.candidates?.[0]?.content?.parts) {
                         for (const part of chunk.candidates[0].content.parts) {
+                            if (part.functionCall) {
+                                nativeCalls.push(part.functionCall);
+                            }
                             if (part.text) {
                                 onChunk(part.text, !!part.thought);
                             }
@@ -178,6 +183,20 @@ class GeminiProvider extends BaseProvider {
                         onChunk(chunk.text, false);
                     }
                 }
+
+                if (nativeCalls.length > 0) {
+                    const functionCalls = nativeCalls.map(call => ({
+                        name: call.name,
+                        args: call.args || {}
+                    }));
+                    return {
+                        overallTone: "neutral",
+                        segments: [{ tone: "neutral", message: "..." }],
+                        functionCalls: functionCalls,
+                        raw: rawChunks
+                    };
+                }
+
                 return { raw: rawChunks };
             }
 
@@ -200,20 +219,6 @@ class GeminiProvider extends BaseProvider {
                 }
             }
 
-            if (chatMode === "normal") {
-                const segments = [];
-                if (thoughts.trim()) {
-                    segments.push({ tone: "thinking", message: thoughts, isThought: true });
-                }
-                segments.push({ tone: "neutral", message: textContent });
-                return {
-                    overallTone: "neutral",
-                    segments: segments,
-                    usage: { total_tokens: response.usageMetadata?.totalTokenCount },
-                    raw: response
-                };
-            }
-
             let nativeCalls = [];
             if (response.functionCalls) {
                 nativeCalls = response.functionCalls;
@@ -225,15 +230,31 @@ class GeminiProvider extends BaseProvider {
             }
 
             if (nativeCalls && nativeCalls.length > 0) {
-                const functionCalls = nativeCalls.map(call => {
-                    const argsArray = this.convertArgsObjectToArray(call.name, call.args || {});
-                    return { name: call.name, args: argsArray };
-                });
+                const functionCalls = nativeCalls.map(call => ({
+                    name: call.name,
+                    args: call.args || {}
+                }));
 
                 return {
                     overallTone: "neutral",
                     segments: [{ tone: "neutral", message: "..." }],
                     functionCalls: functionCalls,
+                    precedingThoughts: thoughts,
+                    precedingText: textContent,
+                    usage: { total_tokens: response.usageMetadata?.totalTokenCount },
+                    raw: response
+                };
+            }
+
+            if (chatMode === "normal") {
+                const segments = [];
+                if (thoughts.trim()) {
+                    segments.push({ tone: "thinking", message: thoughts, isThought: true });
+                }
+                segments.push({ tone: "neutral", message: textContent });
+                return {
+                    overallTone: "neutral",
+                    segments: segments,
                     usage: { total_tokens: response.usageMetadata?.totalTokenCount },
                     raw: response
                 };
@@ -255,11 +276,7 @@ class GeminiProvider extends BaseProvider {
             return parsed;
         } catch (error) {
             log.alert("Error sending message to Gemini", error);
-            return {
-                overallTone: "neutral",
-                segments: [{ tone: "neutral", message: "Gặp sự cố khi kết nối đến máy chủ Gemini." }],
-                functionCalls: null
-            };
+            throw error;
         }
     }
 
@@ -367,7 +384,10 @@ class GeminiProvider extends BaseProvider {
 
         for (const turn of turns) {
             let role = turn.role === "model" ? "model" : turn.role;
-            if (role === "system") role = "system";
+            // FIX: Ánh xạ system thành user để bảo toàn tính tuần tự lịch sử trong contents
+            if (role === "system") {
+                role = "user";
+            }
 
             let textContent = turn.text || "";
             if (turn.isThought && textContent) {
@@ -375,27 +395,69 @@ class GeminiProvider extends BaseProvider {
             }
 
             const parts = [];
-            
-            const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
-            if (turnAttachments && turnAttachments.length > 0) {
-                for (const att of turnAttachments) {
-                    if (att.type === 'image' && isMultimodal && att.data) {
-                        parts.push({
-                            inlineData: {
-                                mimeType: att.mimeType || "image/jpeg",
-                                data: att.data
-                            }
-                        });
-                    } else if (att.type === 'text' && att.data) {
-                        parts.push({
-                            text: `--- ATTACHED FILE: ${att.name || 'Unnamed Code'} ---\n${att.data}\n--- END OF ATTACHED FILE ---`
-                        });
+
+            // 1. Ánh xạ Native Tool Call (Lượt phản hồi model chứa yêu cầu gọi tool mcp)
+            if (turn.role === "model" && turn.toolCalls && turn.toolCalls.length > 0) {
+                if (textContent) {
+                    parts.push({ text: textContent });
+                }
+                turn.toolCalls.forEach(tc => {
+                    parts.push({
+                        functionCall: {
+                            name: tc.name,
+                            args: tc.args || {}
+                        }
+                    });
+                });
+            }
+            // 2. Ánh xạ Native Tool Response (Lượt phản hồi hệ thống chứa kết quả thực thi mcp)
+            else if (turn.role === "system" && turn.toolResult) {
+                let resObj = {};
+                try {
+                    resObj = JSON.parse(turn.toolResult.text);
+                    if (typeof resObj !== "object" || resObj === null) {
+                        resObj = { result: turn.toolResult.text };
+                    }
+                } catch (e) {
+                    resObj = { result: turn.toolResult.text };
+                }
+                parts.push({
+                    functionResponse: {
+                        name: turn.toolResult.name,
+                        response: resObj
+                    }
+                });
+            }
+            // 3. Các loại tệp tin đính kèm và văn bản thông thường
+            else {
+                const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
+                if (turnAttachments && turnAttachments.length > 0) {
+                    for (const att of turnAttachments) {
+                        if (att.type === 'image' && isMultimodal && att.data) {
+                            parts.push({
+                                inlineData: {
+                                    mimeType: att.mimeType || "image/jpeg",
+                                    data: att.data
+                                }
+                            });
+                        } else if (att.type === 'video' && isMultimodal && att.data) {
+                            parts.push({
+                                inlineData: {
+                                    mimeType: att.mimeType || "video/mp4",
+                                    data: att.data
+                                }
+                            });
+                        } else if (att.type === 'text' && att.data) {
+                            parts.push({
+                                text: `--- ATTACHED FILE: ${att.name || 'Unnamed Code'} ---\n${att.data}\n--- END OF ATTACHED FILE ---`
+                            });
+                        }
                     }
                 }
-            }
 
-            if (textContent) {
-                parts.push({ text: textContent });
+                if (textContent) {
+                    parts.push({ text: textContent });
+                }
             }
 
             if (!currentGroup || currentGroup.role !== role) {
@@ -409,20 +471,36 @@ class GeminiProvider extends BaseProvider {
         return merged;
     }
 
+    mapJsonSchemaToGemini(schema) {
+        if (!schema) return null;
+        const copy = JSON.parse(JSON.stringify(schema));
+        
+        const convert = (node) => {
+            if (node.type) {
+                node.type = node.type.toUpperCase();
+            }
+            if (node.properties) {
+                for (const prop of Object.values(node.properties)) {
+                    convert(prop);
+                }
+            }
+            if (node.items) {
+                convert(node.items);
+            }
+        };
+        convert(copy);
+        return copy;
+    }
+
     mapToolsToGemini(toolList) {
         if (!toolList || toolList.length === 0) return [];
         return toolList.map(tool => {
-            const decl = { name: tool.name, description: tool.description };
-            if (tool.parameters && tool.parameters.properties) {
-                decl.parameters = { type: "OBJECT", properties: {} };
-                if (tool.parameters.required) decl.parameters.required = tool.parameters.required;
-                for (const [key, prop] of Object.entries(tool.parameters.properties)) {
-                    decl.parameters.properties[key] = {
-                        type: prop.type === "NUMBER" ? "NUMBER" : "STRING",
-                        description: prop.description
-                    };
-                    if (prop.enum) decl.parameters.properties[key].enum = prop.enum;
-                }
+            const decl = { 
+                name: tool.name, 
+                description: tool.description 
+            };
+            if (tool.inputSchema) {
+                decl.parameters = this.mapJsonSchemaToGemini(tool.inputSchema);
             }
             return decl;
         });

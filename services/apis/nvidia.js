@@ -2,6 +2,7 @@ const BaseProvider = require('./baseProvider.js');
 const log = require('../../utils/logger.js');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
+const mcpHandler = require('../mcpHandler.js'); // Nạp động MCP Handler thời gian thực
 
 const defaultDailySummarySchema = {
     type: "object",
@@ -78,10 +79,8 @@ class NvidiaNimProvider extends BaseProvider {
             this.state.historyLite,
             this.state.interestData,
             this.state.notebook,
-            this.toolList,
             this.state.example,
-            chatMode,
-            this.capacity.isNativeTools
+            chatMode
         );
 
         const messages = [{ role: "system", content: ins }];
@@ -93,10 +92,19 @@ class NvidiaNimProvider extends BaseProvider {
             messages: messages
         };
 
-        if (chatMode === "neuro") {
-            const oaiTools = this.capacity.isNativeTools ? this.mapToolsToOpenAI(this.toolList) : [];
-            if (oaiTools.length > 0) payload.tools = oaiTools;
+        // ƯU TIÊN: Nạp động danh sách tools từ MCP Proxy ở thời điểm hiện tại thay vì dùng cache tĩnh lúc khởi tạo
+        const activeMcpTools = mcpHandler.getTools();
+        const oaiTools = this.capacity.isNativeTools ? this.mapToolsToOpenAI(activeMcpTools) : [];
+        
+        if (oaiTools.length > 0) {
+            payload.tools = oaiTools;
+            payload.tool_choice = "auto"; // BẮT BUỘC có thuộc tính này để ép model chọn sử dụng các tool đã định nghĩa
+            log.info(`[Nvidia Provider] Dynamically bound ${oaiTools.length} tools to endpoint request payload with tool_choice: "auto"`);
+        } else {
+            log.info(`[Nvidia Provider] No active MCP Tools detected to bind.`);
+        }
 
+        if (chatMode === "neuro") {
             const responseSchema = {
                 type: "object",
                 properties: {
@@ -148,6 +156,8 @@ class NvidiaNimProvider extends BaseProvider {
         }
 
         try {
+            log.debug(`[Nvidia Provider] POST request to ${this.baseURL}/chat/completions with payload:`, payload);
+            
             const res = await fetch(`${this.baseURL}/chat/completions`, {
                 method: "POST",
                 headers: {
@@ -160,14 +170,58 @@ class NvidiaNimProvider extends BaseProvider {
             if (!res.ok) throw new Error(`NVIDIA NIM HTTP Error ${res.status}: ${await res.text()}`);
 
             if (chatMode === "normal" && onChunk) {
-                // TỐI ƯU HÓA: Lấy mảng chunks tích hợp thành công từ baseProvider
-                const rawChunks = await this.parseSSE(res, onChunk);
+                const streamResult = await this.parseSSE(res, onChunk);
+                const rawChunks = streamResult.chunks;
+                const toolCalls = streamResult.toolCalls;
+
+                if (toolCalls && toolCalls.length > 0) {
+                    const functionCalls = toolCalls.map(tc => {
+                        let argsObj = {};
+                        try {
+                            argsObj = JSON.parse(tc.function.arguments || "{}");
+                        } catch (e) {}
+                        return { name: tc.function.name, args: argsObj, id: tc.id }; // Giữ lại ID nguyên bản của tool call stream
+                    });
+
+                    log.info(`[Nvidia Provider] Stream parsing matched ${functionCalls.length} tool calls request.`);
+
+                    return {
+                        overallTone: "neutral",
+                        segments: [{ tone: "neutral", message: "..." }],
+                        functionCalls: functionCalls,
+                        raw: rawChunks
+                    };
+                }
                 return { raw: rawChunks };
             }
 
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
             if (!choice) throw new Error("Response choice empty from NIM.");
+
+            if (choice.tool_calls && choice.tool_calls.length > 0) {
+                log.info("[Nvidia Provider] Non-stream JSON request returned a direct tool call.");
+                const functionCalls = choice.tool_calls.map(tc => {
+                    let argsObj = {};
+                    try {
+                        argsObj = JSON.parse(tc.function.arguments || "{}");
+                    } catch (e) {}
+                    return { name: tc.function.name, args: argsObj, id: tc.id }; // Giữ lại ID nguyên bản của tool call
+                });
+
+                let thoughts = choice.reasoning_content || "";
+                let textContent = choice.content || "";
+
+                return {
+                    overallTone: "neutral",
+                    segments: [{ tone: "neutral", message: "..." }],
+                    functionCalls: functionCalls,
+                    precedingThoughts: thoughts,
+                    precedingText: textContent,
+                    usage: { total_tokens: data.usage?.total_tokens },
+                    raw: data
+                };
+            }
 
             if (chatMode === "normal") {
                 let textContent = choice.content || "";
@@ -180,22 +234,6 @@ class NvidiaNimProvider extends BaseProvider {
                 return {
                     overallTone: "neutral",
                     segments: segments,
-                    usage: { total_tokens: data.usage?.total_tokens },
-                    raw: data
-                };
-            }
-
-            if (choice.tool_calls && choice.tool_calls.length > 0) {
-                const functionCalls = choice.tool_calls.map(tc => {
-                    const argsObj = JSON.parse(tc.function.arguments || "{}");
-                    const argsArray = this.convertArgsObjectToArray(tc.function.name, argsObj);
-                    return { name: tc.function.name, args: argsArray };
-                });
-
-                return {
-                    overallTone: "neutral",
-                    segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls,
                     usage: { total_tokens: data.usage?.total_tokens },
                     raw: data
                 };
@@ -225,11 +263,7 @@ class NvidiaNimProvider extends BaseProvider {
             return parsed;
         } catch (error) {
             log.alert("Error sending message to NVIDIA NIM", error);
-            return {
-                overallTone: "neutral",
-                segments: [{ tone: "neutral", message: "Gặp sự cố khi kết nối đến NVIDIA NIM." }],
-                functionCalls: null
-            };
+            throw error;
         }
     }
 
@@ -243,7 +277,7 @@ class NvidiaNimProvider extends BaseProvider {
                 json_schema: {
                     name: "daily_summary",
                     strict: true,
-                    schema: this.dailySummarySchema // Sử dụng trực tiếp biến cấu trúc đã khai báo
+                    schema: this.dailySummarySchema
                 }
             }
         };
@@ -273,7 +307,6 @@ class NvidiaNimProvider extends BaseProvider {
             if (!res.ok) throw new Error(`Nvidia NIM HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content (minimax-m3)
             const text = choice ? (choice.content || choice.reasoning_content) : null;
             const parsed = this.cleanAndParseJSON(text);
             if (!parsed) {
@@ -332,7 +365,6 @@ class NvidiaNimProvider extends BaseProvider {
             if (!res.ok) throw new Error(`Nvidia NIM HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content (minimax-m3)
             const text = choice ? (choice.content || choice.reasoning_content) : null;
             const parsed = this.cleanAndParseJSON(text);
             if (!parsed) {
@@ -349,6 +381,20 @@ class NvidiaNimProvider extends BaseProvider {
                 improvementRoom: []
             };
         }
+    }
+
+    mapToolsToOpenAI(toolList) {
+        if (!toolList || toolList.length === 0) return [];
+        return toolList.map(tool => {
+            return {
+                type: "function",
+                function: { 
+                    name: tool.name, 
+                    description: tool.description,
+                    parameters: tool.inputSchema || { type: "object", properties: {} }
+                }
+            };
+        });
     }
 }
 
