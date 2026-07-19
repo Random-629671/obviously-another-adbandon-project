@@ -23,10 +23,16 @@ const TTS_PIPER_MODEL = path.join(
     'en_US-amy-medium.onnx'
 );
 
+const IS_PACKAGED = !(process.defaultApp || /node_modules[\\/]electron[\\/]/.test(process.execPath));
+
 const ELECTRON_DIST = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist');
-const ELECTRON_PATH = IS_WIN 
-    ? path.join(ELECTRON_DIST, 'electron.exe') 
-    : path.join(ELECTRON_DIST, 'electron');
+const ELECTRON_PATH = IS_PACKAGED 
+    ? process.execPath 
+    : (IS_WIN 
+        ? path.join(ELECTRON_DIST, 'electron.exe') 
+        : path.join(ELECTRON_DIST, 'electron'));
+
+const SPEECH_DAEMON_PORT = process.env.SPEECH_DAEMON_PORT || '5002';
 
 const GET_PYTHON_ENV = () => {
     const env = { ...process.env };
@@ -34,6 +40,7 @@ const GET_PYTHON_ENV = () => {
     env.HF_HOME = HF_CACHE_PATH;
     env.TRANSFORMERS_CACHE = HF_CACHE_PATH;
     env.PYTHONNOUSERSITE = '1';
+    env.SPEECH_DAEMON_PORT = SPEECH_DAEMON_PORT;
     
     const venvBin = IS_WIN ? path.join(VENV_PATH, 'Scripts') : path.join(VENV_PATH, 'bin');
     env.PATH = `${venvBin}${path.delimiter}${env.PATH}`;
@@ -60,5 +67,6 @@ module.exports = {
     TTS_PIPER_DIR,
     TTS_PIPER_MODEL,
     GET_PYTHON_ENV,
-    TEMP_PATH
+    TEMP_PATH,
+    SPEECH_DAEMON_PORT
 };

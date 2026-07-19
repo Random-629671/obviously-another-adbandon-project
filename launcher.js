@@ -1,4 +1,4 @@
-const { spawn, execSync } = require('child_process');
+const { spawn, execSync, exec } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { 
@@ -10,13 +10,39 @@ const {
     TTS_PIPER_DIR,
     TTS_PIPER_MODEL,
     ELECTRON_PATH,
-    ROOT_DIR 
+    ROOT_DIR,
+    SPEECH_DAEMON_PORT
 } = require('./utils/pythonConfig');
 
 const IS_WIN = process.platform === 'win32';
 const CONFIG_CACHE_FILE = path.join(VENV_PATH, 'installed_config.txt');
 
 function log(msg) { console.log(`\x1b[36m[LAUNCHER]\x1b[0m ${msg}`); }
+
+function clearPort(port) {
+    try {
+        if (IS_WIN) {
+            const output = execSync(`netstat -ano | findstr :${port}`, { stdio: 'pipe' }).toString();
+            const lines = output.split('\n');
+            for (const line of lines) {
+                const parts = line.trim().split(/\s+/);
+                if (parts.length >= 5) {
+                    const pid = parts[parts.length - 1];
+                    if (parseInt(pid) > 0) {
+                        execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore' });
+                    }
+                }
+            }
+        } else {
+            try {
+                const pids = execSync(`lsof -t -i:${port}`, { stdio: 'pipe' }).toString().trim();
+                if (pids) {
+                    execSync(`kill -9 ${pids.replace(/\n/g, ' ')}`, { stdio: 'ignore' });
+                }
+            } catch (e) {}
+        }
+    } catch (e) {}
+}
 
 function runCmd(cmd, args, cwd = ROOT_DIR, env = process.env) {
     return new Promise((resolve, reject) => {
@@ -38,6 +64,20 @@ function runCmd(cmd, args, cwd = ROOT_DIR, env = process.env) {
     });
 }
 
+function killProcessTree(proc) {
+    if (!proc || proc.pid === undefined) return;
+    const pid = proc.pid;
+    if (process.platform === 'win32') {
+        exec(`taskkill /F /T /PID ${pid}`, (err) => {
+            if (err) {
+                try { proc.kill(); } catch (e) {}
+            }
+        });
+    } else {
+        try { proc.kill('SIGTERM'); } catch (e) {}
+    }
+}
+
 async function verifyNodeModules() {
     log("Verifying Node modules...");
     if (!fs.existsSync(path.join(ROOT_DIR, 'node_modules'))) return false;
@@ -56,11 +96,10 @@ async function verifyPythonLibs(pythonEnv) {
     log("Verifying Python libraries...");
     const checkScriptPath = path.join(ROOT_DIR, 'verify_libs_temp.py');
     
-    // Rút gọn kịch bản kiểm tra: chỉ kiểm tra nhanh việc import của các thư viện AI thiết yếu
     const checkScript = `
 import sys
 try:
-    import torch, faster_whisper, piper
+    import torch, faster_whisper, piper, fastapi, uvicorn
     sys.exit(0)
 except ImportError as e:
     print(f"MISSING LIBRARY: {e}")
@@ -81,8 +120,14 @@ except ImportError as e:
 
 (async () => {
     let proxyProcess = null;
+    let speechProcess = null;
     try {
         log("=== SYSTEM CHECK & LAUNCH ===");
+
+        // Dọn dẹp cổng trước khi khởi chạy để tránh xung đột hoặc kẹt cổng dịch vụ cũ
+        log("Checking and clearing ports 3001 and 5002...");
+        clearPort(3001);
+        clearPort(parseInt(SPEECH_DAEMON_PORT) || 5002);
 
         // ─── KHỞI CHẠY MCP PROXY SONG SONG ĐỂ TỐI ƯU HÓA THỜI GIAN KHỞI ĐỘNG ───
         log("Starting MCP Proxy Server in parallel background process...");
@@ -143,7 +188,7 @@ except ImportError as e:
             await runCmd(PYTHON_PATH, ['-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', torchUrl], ROOT_DIR, pythonEnv);
             
             log("Installing AI Dependencies...");
-            await runCmd(PYTHON_PATH, ['-m', 'pip', 'install', 'faster-whisper', 'piper-tts', 'huggingface_hub', 'soundfile', 'numpy', 'six'], ROOT_DIR, pythonEnv);
+            await runCmd(PYTHON_PATH, ['-m', 'pip', 'install', 'faster-whisper', 'piper-tts', 'huggingface_hub', 'soundfile', 'numpy', 'six', 'fastapi', 'uvicorn'], ROOT_DIR, pythonEnv);
 
             fs.writeFileSync(CONFIG_CACHE_FILE, targetMode);
             log("Installation Complete.");
@@ -164,7 +209,7 @@ except ImportError as e:
             log("Could not parse config.json, defaulting AI models check to disabled.");
         }
 
-        const isSttReady = fs.existsSync(STT_MODEL_PATH) && fs.readdirSync(STT_MODEL_PATH).length > 2;
+        const isSttReady = fs.existsSync(STT_MODEL_PATH) && fs.statSync(STT_MODEL_PATH).isDirectory() && fs.readdirSync(STT_MODEL_PATH).length > 2;
         const isTtsReady = fs.existsSync(TTS_PIPER_MODEL);
 
         const needsSttDownload = isSttEnabled && !isSttReady;
@@ -190,12 +235,16 @@ hf_hub_download(repo_id="rhasspy/piper-voices", filename="en/en_US/amy/medium/en
 `;
             }
 
+            // Chuẩn hóa ký tự gạch chéo ngược thành gạch chéo xuôi để chống Path Escaping trong r"..." của Python trên Windows
+            const safeSttPath = STT_MODEL_PATH.replace(/\\/g, '/');
+            const safeTtsPath = TTS_PIPER_DIR.replace(/\\/g, '/');
+
             const dlScript = `
 import os
 from huggingface_hub import snapshot_download, hf_hub_download
 
-stt_dir = r"${STT_MODEL_PATH}"
-tts_dir = r"${TTS_PIPER_DIR}"
+stt_dir = r"${safeSttPath}"
+tts_dir = r"${safeTtsPath}"
 ${downloadSteps}
 print("Download sequence finished.")
 `;
@@ -205,6 +254,37 @@ print("Download sequence finished.")
         } else {
             log("AI Models state checked (disabled or already downloaded). Proceeding...");
         }
+
+        // ─── KHỞI CHẠY SPEECH DAEMON PHỤC VỤ TRUYỀN TẢI STT/TTS ───
+        log("Starting Persistent Speech Daemon (FastAPI)...");
+        const speechServerPath = path.join(ROOT_DIR, 'services', 'speechServer.py');
+        const speechArgs = [
+            speechServerPath,
+            '--port', SPEECH_DAEMON_PORT,
+            '--host', '127.0.0.1'
+        ];
+
+        // Xác thực lại các mô hình sau bước tải tiềm năng để áp dụng preloading
+        const activeSttReady = fs.existsSync(STT_MODEL_PATH) && fs.readdirSync(STT_MODEL_PATH).length > 2;
+        const activeTtsReady = fs.existsSync(TTS_PIPER_MODEL);
+
+        if (activeSttReady) {
+            speechArgs.push('--preload_stt', STT_MODEL_PATH);
+        }
+        if (activeTtsReady) {
+            speechArgs.push('--preload_tts', TTS_PIPER_MODEL);
+        }
+
+        speechProcess = spawn(PYTHON_PATH, speechArgs, {
+            stdio: 'inherit',
+            cwd: ROOT_DIR,
+            env: pythonEnv,
+            shell: false
+        });
+
+        speechProcess.on('error', (err) => {
+            console.error("[LAUNCHER ERROR] Failed to spawn Speech Daemon server:", err.message);
+        });
 
         log("Launching Application...");
         const isHeadless = process.argv.includes('--headless') || process.argv.includes('-h');
@@ -220,12 +300,14 @@ print("Download sequence finished.")
 
             app.on('close', (code) => {
                 log(`Headless Server closed (Code: ${code})`);
-                try { if (proxyProcess) proxyProcess.kill(); } catch (e) {} 
+                try { if (proxyProcess) killProcessTree(proxyProcess); } catch (e) {} 
+                try { if (speechProcess) killProcessTree(speechProcess); } catch (e) {} 
                 process.exit(code);
             });
         } else {
             if (!fs.existsSync(ELECTRON_PATH)) {
-                try { if (proxyProcess) proxyProcess.kill(); } catch (e) {}
+                try { if (proxyProcess) killProcessTree(proxyProcess); } catch (e) {}
+                try { if (speechProcess) killProcessTree(speechProcess); } catch (e) {} 
                 throw new Error(`Electron binary missing at: ${ELECTRON_PATH}. Re-run npm install.`);
             }
 
@@ -238,14 +320,16 @@ print("Download sequence finished.")
 
             app.on('close', (code) => {
                 log(`Application closed (Code: ${code})`);
-                try { if (proxyProcess) proxyProcess.kill(); } catch (e) {} 
+                try { if (proxyProcess) killProcessTree(proxyProcess); } catch (e) {} 
+                try { if (speechProcess) killProcessTree(speechProcess); } catch (e) {} 
                 process.exit(code);
             });
         }
 
     } catch (err) {
         console.error("\n[CRITICAL ERROR]", err);
-        try { if (proxyProcess) proxyProcess.kill(); } catch (e) {}
+        try { if (proxyProcess) killProcessTree(proxyProcess); } catch (e) {}
+        try { if (speechProcess) killProcessTree(speechProcess); } catch (e) {} 
         console.log("Press any key to exit...");
         process.stdin.setRawMode(true);
         process.stdin.resume();

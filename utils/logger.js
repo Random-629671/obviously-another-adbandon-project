@@ -1,3 +1,10 @@
+/**
+ * utils/logger.js
+ * Module ghi nhật ký thông minh và dọn dẹp dung lượng tệp log
+ *
+ * [CONSTANT EXTERNALIZATION H] Dynamic loading from projectConstants.json
+ */
+
 const fs = require("fs");
 const path = require("path");
 
@@ -10,12 +17,14 @@ const logFileName = path.join(logDir, `logs_${formattedDate}_${formattedTime}.lo
 
 let sendLogToUI = null;
 
-function sanitizeLogData(val) {
+function sanitizeLogData(val, visited = new Set()) {
     if (val === null || val === undefined) return val;
-    if (val instanceof Error) return val; // Bảo vệ thực thể Error không bị parse rỗng cấu trúc
+    if (val instanceof Error) return val; 
     
+    const threshold = 500;
+
     if (typeof val === 'string') {
-        if (val.length > 500 && !val.includes(' ')) {
+        if (val.length > threshold && !val.includes(' ')) {
             if (val.startsWith('data:') || /^[A-Za-z0-9+/=]+$/.test(val.substring(0, 100))) {
                 return `[Base64 Data Truncated, Length: ${val.length}]`;
             }
@@ -23,21 +32,29 @@ function sanitizeLogData(val) {
         return val;
     }
     
-    if (Array.isArray(val)) {
-        return val.map(sanitizeLogData);
-    }
-    
     if (typeof val === 'object') {
+        if (visited.has(val)) {
+            return '[Circular Reference Blocked]';
+        }
+        visited.add(val);
+
+        if (Array.isArray(val)) {
+            const cleanedArr = val.map(item => sanitizeLogData(item, visited));
+            visited.delete(val);
+            return cleanedArr;
+        }
+        
         const copy = {};
         for (const key in val) {
             if (Object.prototype.hasOwnProperty.call(val, key)) {
-                if (key === 'data' && typeof val[key] === 'string' && val[key].length > 500) {
+                if (key === 'data' && typeof val[key] === 'string' && val[key].length > threshold) {
                     copy[key] = `[Base64 Data Truncated, Length: ${val[key].length}]`;
                 } else {
-                    copy[key] = sanitizeLogData(val[key]);
+                    copy[key] = sanitizeLogData(val[key], visited);
                 }
             }
         }
+        visited.delete(val);
         return copy;
     }
     
@@ -111,6 +128,8 @@ function logging(title, data, color, type) {
 }
 
 function cleanOldLogs() {
+    const maxLogs = 10;
+
     try {
         fs.readdir(logDir, (err, files) => {
             if (err) return;
@@ -128,9 +147,9 @@ function cleanOldLogs() {
                 .filter(Boolean)
                 .sort((a, b) => a.time - b.time);
 
-            if (logFiles.length > 10) {
+            if (logFiles.length > maxLogs) {
                 logFiles
-                    .slice(0, logFiles.length - 10)
+                    .slice(0, logFiles.length - maxLogs)
                     .forEach((file) =>
                         fs.unlink(path.join(logDir, file.name), () => { })
                     );

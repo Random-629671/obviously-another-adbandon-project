@@ -6,6 +6,11 @@ data/history
 data/logs
 data/temp
 data/models
+data/prompt/history_lite.json
+data/prompt/interest.json
+data/prompt/notebook.json
+data/unused
+data/media_cache.json
 
 tests
 
@@ -15,3 +20,6 @@ tests
 ./config.json
 
 server
+
+tmp
+

@@ -4,7 +4,7 @@ export async function initHistory() {
     const sidebarHistoryList = document.getElementById('sidebar-history-list');
     if (!sidebarHistoryList) return;
 
-    sidebarHistoryList.innerHTML = '<div style="text-align: center; margin: 10px; color: #b9bbbe; font-size: 12px;">Loading past chats...</div>';
+    sidebarHistoryList.innerHTML = `<div style="text-align: center; margin: 10px; color: #b9bbbe; font-size: 12px;">${window.getString('loading_past_chats')}</div>`;
     
     const indexData = await window.electronAPI.getHistoryIndex();
     sidebarHistoryList.innerHTML = '';
@@ -12,7 +12,7 @@ export async function initHistory() {
     const createFolderBtn = document.getElementById('create-folder-button');
     const folderInput = document.getElementById('new-folder-input');
     if (createFolderBtn && folderInput) {
-        createFolderBtn.replaceWith(createFolderBtn.cloneNode(true)); // Clear listeners
+        createFolderBtn.replaceWith(createFolderBtn.cloneNode(true));
         const newBtn = document.getElementById('create-folder-button');
         newBtn.addEventListener('click', async () => {
             const name = folderInput.value.trim();
@@ -32,7 +32,11 @@ export async function initHistory() {
         
         const header = document.createElement('div');
         header.className = 'folder-header';
-        header.innerHTML = `<span>📁 ${folderName}</span>`;
+        
+        // Thay thế innerHTML bằng DOM API (textContent) để chống Stored XSS
+        const folderSpan = document.createElement('span');
+        folderSpan.textContent = `📁 ${folderName}`;
+        header.appendChild(folderSpan);
         
         const folderContent = document.createElement('div');
         folderContent.className = 'folder-content';
@@ -62,14 +66,12 @@ export async function initHistory() {
 function createHistoryItem(sessionFile, indexData) {
     const item = document.createElement('div');
     item.className = 'sidebar-history-item';
-    item.dataset.filename = sessionFile; // Thêm filename lưu trữ phục vụ live rename và active indicator
+    item.dataset.filename = sessionFile;
 
-    // Khôi phục trạng thái sáng (active) nếu trùng khớp với file đang hoạt động
     if (window.currentActiveFilename === sessionFile) {
         item.classList.add('active');
     }
 
-    // Đọc tiêu đề đã cache, fallback là ngày giờ trong tên file
     let displayName = indexData.titles && indexData.titles[sessionFile] 
         ? indexData.titles[sessionFile] 
         : sessionFile.replace('.json', '');
@@ -86,7 +88,7 @@ function createHistoryItem(sessionFile, indexData) {
     renameBtn.innerHTML = '✏️';
     renameBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const newName = prompt("Enter new title:", displayName);
+        const newName = prompt(window.getString('prompt_new_title'), displayName);
         if (newName && newName.trim() !== displayName) {
             const res = await window.electronAPI.renameHistorySession(sessionFile, newName.trim());
             if (res.success) {
@@ -100,7 +102,7 @@ function createHistoryItem(sessionFile, indexData) {
     deleteBtn.innerHTML = '🗑️';
     deleteBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        if (confirm("Are you sure you want to delete this chat?")) {
+        if (confirm(window.getString('confirm_delete_chat'))) {
             const res = await window.electronAPI.deleteHistorySession(sessionFile);
             if (res.success) {
                 initHistory();
@@ -111,7 +113,7 @@ function createHistoryItem(sessionFile, indexData) {
     const moveSelect = document.createElement('select');
     moveSelect.className = 'action-btn';
     moveSelect.style.width = '30px';
-    moveSelect.innerHTML = `<option value="">📁 Move</option><option value="root">Root</option>`;
+    moveSelect.innerHTML = `<option value="">${window.getString('move_option')}</option><option value="root">${window.getString('root_option')}</option>`;
     Object.keys(indexData.folders || {}).forEach(f => {
         moveSelect.innerHTML += `<option value="${f}">${f}</option>`;
     });

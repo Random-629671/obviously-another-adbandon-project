@@ -28,13 +28,36 @@ async function loadCache() {
     return {};
 }
 
-// Lưu bộ nhớ đệm băm
+// Lưu bộ nhớ đệm băm tuần tự để tránh tranh chấp ghi
+let cacheWritePromise = Promise.resolve();
 async function saveCache(cache) {
-    try {
-        await fs.outputJson(CACHE_FILE, cache, { spaces: 2 });
-    } catch (e) {
-        log.alert("[Media Uploader] Không thể ghi cache file.", e);
-    }
+    cacheWritePromise = cacheWritePromise.then(async () => {
+        const tempFile = CACHE_FILE + '.tmp';
+        try {
+            await fs.outputJson(tempFile, cache, { spaces: 2 });
+            await fs.rename(tempFile, CACHE_FILE);
+        } catch (e) {
+            log.alert("[Media Uploader] Không thể ghi cache file.", e);
+            try { if (await fs.pathExists(tempFile)) await fs.remove(tempFile); } catch (rmErr) {}
+        }
+    });
+    return cacheWritePromise;
+}
+
+// Lưu cấu hình config.json tuần tự để tránh tranh chấp ghi
+let configWritePromise = Promise.resolve();
+async function safeSaveConfig(configPath, config) {
+    configWritePromise = configWritePromise.then(async () => {
+        const tempFile = configPath + '.tmp';
+        try {
+            await fs.outputJson(tempFile, config, { spaces: 2 });
+            await fs.rename(tempFile, configPath);
+        } catch (saveErr) {
+            log.warn(`[Media Uploader] Lỗi khi lưu Access Token mới vào config.json: ${saveErr.message}`);
+            try { if (await fs.pathExists(tempFile)) await fs.remove(tempFile); } catch (rmErr) {}
+        }
+    });
+    return configWritePromise;
 }
 
 // Mã hóa dạng base64url thủ công tương thích mọi phiên bản Node.js
@@ -202,10 +225,10 @@ async function refreshDropboxToken(dropboxConfig, configPath, config) {
     // Cập nhật cấu hình trong bộ nhớ
     dropboxConfig.accessToken = newAccessToken;
     
-    // Ghi lại cấu hình mới vào config.json để lưu trữ lâu dài
+    // Ghi lại cấu hình mới vào config.json tuần tự và an toàn để lưu trữ lâu dài
     try {
-        config.media_uploader.dropbox.accessToken = newAccessToken;
-        await fs.outputJson(configPath, config, { spaces: 2 });
+        config.mediaUploader.dropbox.accessToken = newAccessToken;
+        await safeSaveConfig(configPath, config);
         log.info("[Media Uploader] Access Token mới đã được cập nhật thành công vào config.json.");
     } catch (saveErr) {
         log.warn(`[Media Uploader] Lỗi khi lưu Access Token mới vào config.json: ${saveErr.message}`);
@@ -334,7 +357,7 @@ async function uploadIfNeeded(buffer, filename, mimeType) {
         }
 
         const config = await fs.readJson(configPath);
-        const uploaderConfig = config.media_uploader;
+        const uploaderConfig = config.mediaUploader;
         if (!uploaderConfig || !uploaderConfig.enabled) {
             log.info("[Media Uploader] Cơ chế upload Cloud đang tắt hoặc chưa được cấu hình.");
             return null;
@@ -354,8 +377,8 @@ async function uploadIfNeeded(buffer, filename, mimeType) {
 
         if (provider === "dropbox") {
             url = await uploadToDropbox(buffer, filename, mimeType, uploaderConfig.dropbox || {}, configPath, config);
-        } else if (provider === "google_drive") {
-            url = await uploadToGoogleDrive(buffer, filename, mimeType, uploaderConfig.google_drive || {});
+        } else if (provider === "googleDrive") {
+            url = await uploadToGoogleDrive(buffer, filename, mimeType, uploaderConfig.googleDrive || {});
         } else {
             throw new Error(`Chưa hỗ trợ nhà cung cấp Cloud lưu trữ: ${provider}`);
         }

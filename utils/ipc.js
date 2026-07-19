@@ -7,22 +7,26 @@ const stt = require('../services/stt');
 const path = require('path');
 const fs = require('fs-extra');
 const { TEMP_PATH } = require('./pythonConfig');
+const projectConstantsHandler = require('./projectConstantsHandler');
+const projectStringHandler = require('./projectStringHandler');
 
 let isUserSent = false, timeout = null, proactiveTries = 0;
 
 function getLiveConfig() {
+    const constants = projectConstantsHandler.getConstantsSync();
     try {
-        const configPath = path.join(__dirname, '../config.json');
-        if (fs.existsSync(configPath)) {
-            return fs.readJsonSync(configPath);
+        const stateManager = require('../services/stateManager.js');
+        const state = stateManager.getState();
+        if (state && state.config) {
+            return state.config;
         }
     } catch (e) {
-        log.warn("Failed to read config.json dynamically, falling back.", e);
+        log.warn("Failed to retrieve live config from stateManager, falling back.", e);
     }
     return {
-        waiting_time: 90,
-        inactive_wait_time_minute: 1,
-        provider: "gemini",
+        waitingTime: 90,
+        inactiveWaitTimeMinute: 1,
+        provider: constants.defaults?.provider || "gemini",
         proactive: { enabled: false }
     };
 }
@@ -31,11 +35,15 @@ function registerIpcHandlers(mainWindow) {
     proactiveMessageSingal();
     
     ipcMain.on('send-message', async (event, userMessage) => {
-        // Tối ưu hóa log payload: loại bỏ template literal stringify trực tiếp chuỗi Base64 dài
         log.debug("IPC 'send-message' payload:", userMessage);
         
+        if (!mainWindow || mainWindow.isDestroyed()) {
+            log.warn("Main window is not available or has been destroyed. Message skipped.");
+            return;
+        }
+
         if (!userMessage || (typeof userMessage === 'string' && !userMessage.trim())) {
-            mainWindow.webContents.send('bot-response', { type: 'bot', message: "I didn't catch that. Could you please repeat?" });
+            mainWindow.webContents.send('bot-response', { type: 'bot', message: projectStringHandler.getString('err_catch_failed') });
             return;
         }
 
@@ -54,6 +62,16 @@ function registerIpcHandlers(mainWindow) {
     ipcMain.handle('get-history', () => {
         log.debug("IPC invoke 'get-history'");
         return fileManager.readGlobalHistory();
+    });
+
+    ipcMain.handle('get-project-constants', () => {
+        log.debug("IPC invoke 'get-project-constants'");
+        return projectConstantsHandler.getConstantsSync();
+    });
+
+    ipcMain.handle('get-project-strings', () => {
+        log.debug("IPC invoke 'get-project-strings'");
+        return projectStringHandler.getStringsSync();
     });
 
     ipcMain.handle('get-config-files', () => {
@@ -83,6 +101,7 @@ function registerIpcHandlers(mainWindow) {
             const parts = filename.replace('.json', '').split('_');
             const sessionId = parts[parts.length - 1] || 'loadedSession';
             chatbotService.setActiveSession(sessionId, sessionData, filename);
+            resetProactiveState();
         }
         return sessionData;
     });
@@ -90,6 +109,7 @@ function registerIpcHandlers(mainWindow) {
     ipcMain.handle('new-chat-session', async () => {
         log.debug("IPC invoke 'new-chat-session' initiated physically");
         const res = await chatbotService.createNewSession();
+        resetProactiveState();
         return { success: true, filename: res.filename };
     });
 
@@ -142,18 +162,25 @@ function registerIpcHandlers(mainWindow) {
             return null;
         }
 
+        let audioPath = null;
         try {
-            const audioPath = await tts.synthesizeSpeech(segment);
+            audioPath = await tts.synthesizeSpeech(segment);
             if (!audioPath) return null;
 
             const audioBuffer = await fs.readFile(audioPath);
             const base64Audio = `data:audio/wav;base64,${audioBuffer.toString('base64')}`;
-            
-            await fs.remove(audioPath);
             return base64Audio;
         } catch (error) {
             log.alert('Error synthesizing speech:', error);
             return null;
+        } finally {
+            if (audioPath) {
+                try {
+                    await fs.remove(audioPath);
+                } catch (cleanupErr) {
+                    log.warn(`Failed to clean up temporary audio file: ${audioPath}`, cleanupErr.message);
+                }
+            }
         }
     });
 
@@ -224,27 +251,35 @@ function registerIpcHandlers(mainWindow) {
     });
 }
 
+function resetProactiveState() {
+    clearTimeout(timeout);
+    timeout = null;
+    isUserSent = false;
+    proactiveTries = 0;
+    proactiveMessageSingal();
+}
+
 function proactiveMessageSingal() {
     const liveConfig = getLiveConfig();
-    const proactiveConf = liveConfig.proactive || {
-        enabled: false,
-        max_tries: 3,
-        init_prompt: "You loaded on user system but they didn't send any message. Try to start the conversation first.",
-        idle_prompt: "User had gone for some time. Try to continue the conversation by continue/change topic or random message based on your persona."
-    };
+    const constants = projectConstantsHandler.getConstantsSync();
+    
+    const proactiveConf = liveConfig.proactive || constants.proactive;
 
     if (!proactiveConf.enabled) return;
 
     const waitingTime = (liveConfig.inactive_wait_time_minute || 1) * 60 * 1000;
+    const maxTries = proactiveConf.maxTries !== undefined 
+        ? proactiveConf.maxTries 
+        : (constants.proactive?.maxTries !== undefined ? constants.proactive.maxTries : 3);
 
-    if (proactiveTries <= proactiveConf.max_tries) {
+    if (proactiveTries <= maxTries) {
         log.info("Setting proactive timeout...");
         proactiveTries++;
         timeout = setTimeout(() => {
             if (!isUserSent) {
-                chatbotService.sendMessage(proactiveConf.init_prompt, true);
+                chatbotService.sendMessage(proactiveConf.initPrompt, true);
             } else {
-                chatbotService.sendMessage(proactiveConf.idle_prompt, true);
+                chatbotService.sendMessage(proactiveConf.idlePrompt, true);
             }
         }, waitingTime);
     }

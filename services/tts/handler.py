@@ -1,7 +1,7 @@
+import sys
+import os
 import torch
 import argparse
-from TTS.api import TTS
-import os
 from piper import PiperVoice
 import wave
 
@@ -29,9 +29,11 @@ def synthesize(text, tone, output_path, model, model_dir):
                 
                 print("success")
             except Exception as e:
-                print(f"Error in TTS synthesis: {e}")
+                print(f"Error in TTS synthesis: {e}", file=sys.stderr)
+                sys.exit(1)
         case _:
-            print(f"Unknown model: {model}")
+            print(f"Unknown model: {model}", file=sys.stderr)
+            sys.exit(1)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Synthesize speech with a specific tone.")

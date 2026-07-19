@@ -2,6 +2,7 @@ const BaseProvider = require('./baseProvider.js');
 const log = require('../../utils/logger.js');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
+const projectConstantsHandler = require('../../utils/projectConstantsHandler');
 
 const defaultDailySummarySchema = {
     type: "object",
@@ -63,24 +64,33 @@ class OpenAIProvider extends BaseProvider {
         this.state = state;
         this.toolList = toolList;
         const oaiConfig = config.apis?.openai || {};
+        const constants = projectConstantsHandler.getConstantsSync();
+
         this.apiKey = oaiConfig.apiKey || config.apis?.ext;
-        this.baseURL = oaiConfig.baseURL || "https://api.openai.com/v1";
+        
+        const defaultBaseUrl = constants.defaults?.openaiBaseURL || "https://api.openai.com/v1";
+        this.baseURL = oaiConfig.baseURL || defaultBaseUrl;
         this.modelName = oaiConfig.model || "gpt-4o";
 
-        this.modelParams = await modelParamsHandler.getParams(this.modelName);
-        this.capacity = await modelParamsHandler.getCapacity(this.modelName);
+        this.modelParams = (await modelParamsHandler.getParams(this.modelName)) || {};
+        this.capacity = (await modelParamsHandler.getCapacity(this.modelName)) || { isMultimodal: false, isNativeTools: false };
     }
 
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
         log.debug(`OpenAI sendMessage requested. Prompt: ${JSON.stringify(prompt)}`);
-        const chatMode = this.state.config.chat_mode || "neuro";
+        const constants = projectConstantsHandler.getConstantsSync();
+        const chatMode = this.state.config.chatMode || constants.defaults?.chatMode || "neuro";
+        
+        // Truyền trực tiếp config từ RAM vào getSystemInstruction để ngăn đọc ổ đĩa đồng bộ liên tục
         const ins = promptGen.getSystemInstruction(
             this.state.persona,
             this.state.historyLite,
             this.state.interestData,
             this.state.notebook,
             this.state.example,
-            chatMode
+            chatMode,
+            null,
+            this.state.config
         );
 
         const messages = [{ role: "system", content: ins }];
@@ -109,7 +119,7 @@ class OpenAIProvider extends BaseProvider {
                                 delay: { type: "number" },
                                 message: { type: "string" }
                             },
-                            required: ["tone", "message"],
+                            required: ["tone", "delay", "message"], // Bổ sung delay vào trường required theo quy chuẩn Strict Schema
                             additionalProperties: false
                         }
                     }
@@ -136,10 +146,10 @@ class OpenAIProvider extends BaseProvider {
         }
 
         if (payload.temperature === undefined && this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
-            payload.temperature = 1.0;
+            payload.temperature = constants.defaults?.temperature || 1.0;
         }
         if (payload.max_tokens === undefined && this.modelParams?.max_tokens !== "remove" && this.modelParams?.max_tokens !== "REMOVE") {
-            payload.max_tokens = 4096;
+            payload.max_tokens = constants.defaults?.maxTokens || 4096;
         }
 
         if (chatMode === "normal" && onChunk) {
@@ -169,7 +179,7 @@ class OpenAIProvider extends BaseProvider {
                         try {
                             argsObj = JSON.parse(tc.function.arguments || "{}");
                         } catch (e) {}
-                        return { name: tc.function.name, args: argsObj, id: tc.id }; // NẠP LẠI ID
+                        return { name: tc.function.name, args: argsObj, id: tc.id }; 
                     });
 
                     return {
@@ -192,7 +202,7 @@ class OpenAIProvider extends BaseProvider {
                     try {
                         argsObj = JSON.parse(tc.function.arguments || "{}");
                     } catch (e) {}
-                    return { name: tc.function.name, args: argsObj, id: tc.id }; // NẠP LẠI ID
+                    return { name: tc.function.name, args: argsObj, id: tc.id }; 
                 });
 
                 let thoughts = choice.reasoning_content || "";
@@ -255,6 +265,7 @@ class OpenAIProvider extends BaseProvider {
 
     async dailySummary(prompt) {
         log.debug("OpenAI dailySummary initiated");
+        const constants = projectConstantsHandler.getConstantsSync();
         const payload = {
             model: this.modelName,
             messages: [{ role: "user", content: prompt }],
@@ -271,7 +282,7 @@ class OpenAIProvider extends BaseProvider {
         }
 
         if (this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
-            payload.temperature = 0.2;
+            payload.temperature = constants.defaults?.summarizeTemperature || 0.2;
         } else {
             delete payload.temperature;
         }
@@ -288,12 +299,16 @@ class OpenAIProvider extends BaseProvider {
             if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content
             const text = choice ? (choice.content || choice.reasoning_content) : null;
-            const parsed = this.cleanAndParseJSON(text);
-            if (!parsed) {
-                throw new Error("Phản hồi tóm tắt hàng ngày bị trống hoặc không đúng định dạng JSON.");
-            }
+            
+            const fallback = {
+                summary: "Error generating daily summary.",
+                interests: [],
+                sentiment: { tone: "neutral", reaction: "neutral" },
+                openloop: [],
+                improvementRoom: []
+            };
+            const parsed = this.cleanAndParseJSON(text, fallback);
             return parsed;
         } catch (error) {
             log.alert("OpenAI dailySummary error", error);
@@ -309,6 +324,7 @@ class OpenAIProvider extends BaseProvider {
 
     async overallSummary(prompt) {
         log.debug("OpenAI overallSummary initiated");
+        const constants = projectConstantsHandler.getConstantsSync();
         const payload = {
             model: this.modelName,
             messages: [{ role: "user", content: prompt }],
@@ -325,7 +341,7 @@ class OpenAIProvider extends BaseProvider {
         }
 
         if (this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
-            payload.temperature = 0.2;
+            payload.temperature = constants.defaults?.summarizeTemperature || 0.2;
         } else {
             delete payload.temperature;
         }
@@ -342,12 +358,16 @@ class OpenAIProvider extends BaseProvider {
             if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            // PHÒNG THỦ: Kiểm tra cả content và reasoning_content
             const text = choice ? (choice.content || choice.reasoning_content) : null;
-            const parsed = this.cleanAndParseJSON(text);
-            if (!parsed) {
-                throw new Error("Phản hồi tóm tắt tổng thể bị trống hoặc không đúng định dạng JSON.");
-            }
+            
+            const fallback = {
+                overallSummary: "Error generating overall summary.",
+                overallOpenloop: [],
+                overallInterests: [],
+                overallSentiment: { overall_tone: "neutral", recent_reaction: "neutral" },
+                improvementRoom: []
+            };
+            const parsed = this.cleanAndParseJSON(text, fallback);
             return parsed;
         } catch (error) {
             log.alert("OpenAI overallSummary error", error);

@@ -1,10 +1,16 @@
 const fileManager = require('../utils/fileMng.js');
 const log = require('../utils/logger.js');
+const projectConstantsHandler = require('../utils/projectConstantsHandler');
+const projectStringHandler = require('../utils/projectStringHandler');
 
 let state = {};
 
 async function loadInitState() {
     log.info("Loading initial state...");
+    
+    await projectConstantsHandler.loadConstants();
+    await projectStringHandler.loadStrings();
+
     state.persona = await fileManager.readPersona();
     state.historyLite = await fileManager.readHistoryLite();
     state.interestData = await fileManager.readInterestData();
@@ -14,8 +20,9 @@ async function loadInitState() {
     log.info("Initial state loaded.");
 
     if (!state.persona) {
-        log.alert("Persona configuration missing!", "Exiting application due to critical configuration error.");
-        process.exit(1);
+        log.alert("Persona configuration missing!");
+        // Ném ngoại lệ để Main Process bắt được và thực hiện tắt an toàn
+        throw new Error("Persona configuration missing! Please ensure persona.json is present in the data/prompt directory.");
     }
 }
 
@@ -39,6 +46,12 @@ async function reloadState(key) {
             break;
         case 'config':
             state.config = await fileManager.readConfig();
+            break;
+        case 'constants':
+            await projectConstantsHandler.loadConstants();
+            break;
+        case 'strings':
+            await projectStringHandler.loadStrings();
             break;
         default:
             log.warn(`Unknown state key: ${key}`);

@@ -1,10 +1,16 @@
-<!-- File: ui/index.html -->
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
     <title>Personal AI Companion</title>
+    <!-- Thiết lập CSP nghiêm ngặt bảo vệ Main/Renderer và ngăn ngừa các lỗ hổng tiêm nhiễm script ngoài -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' http://localhost:* ws://localhost:*;">
     <link rel="stylesheet" href="style.css">
+    <!-- Nạp tài nguyên SDK từ các file thư viện cục bộ phục vụ chế độ Offline -->
+    <script src="lib/live2dcubismcore.min.js"></script>
+    <script src="lib/live2d.min.js"></script>
+    <script src="lib/pixi.min.js"></script>
+    <script src="lib/index.min.js"></script>
 </head>
 <body>
     <div class="container">
@@ -35,7 +41,10 @@
             <div id="chat" class="tab-content active">
                 <!-- Chat Top Bar -->
                 <div id="chat-top-bar">
-                    <span id="active-chat-title">New Conversation</span>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span id="active-chat-title">New Conversation</span>
+                        <span id="coding-mode-badge" class="badge" style="display: none; background-color: #2f80ed; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; font-family: sans-serif;">💻 Coding Mode</span>
+                    </div>
                     <span id="token-count">0 tokens</span>
                 </div>
 
@@ -91,6 +100,21 @@
                 </select>
             </div>
 
+            <div class="right-pane-group" style="display: flex; align-items: center; justify-content: space-between; margin-top: 15px;">
+                <label for="coding-mode-toggle" style="cursor: pointer; font-weight: bold; margin-bottom: 0;">💻 Coding Mode</label>
+                <input type="checkbox" id="coding-mode-toggle" style="width: auto; cursor: pointer;">
+            </div>
+
+            <div id="coding-mode-settings" style="display: none; margin-top: 10px;">
+                <div class="right-pane-group">
+                    <label for="workspace-path-input">Workspace Path</label>
+                    <div style="display: flex; gap: 5px;">
+                        <input type="text" id="workspace-path-input" placeholder="D:\Projects\my-app" style="flex: 1;">
+                        <button id="browse-workspace-btn" style="padding: 2px 8px; cursor: pointer; border: 1px solid #ccc; background: #e1e1e1; border-radius: 4px;">📂</button>
+                    </div>
+                </div>
+            </div>
+
             <hr class="pane-divider">
             
             <div class="parameter-header">
@@ -116,6 +140,16 @@
             <button id="right-pane-save-button">Apply Model Settings</button>
         </aside>
     </div>
+
+    <!-- Live2D Floating Container Widget -->
+    <div id="live2d-container">
+        <div class="live2d-toolbar">
+            <span id="live2d-drag-handle">✥ Companion Avatar</span>
+            <button id="live2d-toggle-btn">➖</button>
+        </div>
+        <canvas id="live2d-canvas"></canvas>
+    </div>
+
     <script type="module" src="../renderer/index.js"></script>
 </body>
 </html>

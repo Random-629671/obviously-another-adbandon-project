@@ -1,9 +1,10 @@
 const fs = require('fs-extra');
 const log = require('../utils/logger');
 const path = require('path');
+const http = require('http');
 const stateManager = require('./stateManager');
-const { spawn } = require('child_process');
-const { PYTHON_PATH, TTS_PIPER_MODEL, GET_PYTHON_ENV, TEMP_PATH } = require('../utils/pythonConfig');
+const { TTS_PIPER_MODEL, SPEECH_DAEMON_PORT, TEMP_PATH } = require('../utils/pythonConfig');
+const projectConstantsHandler = require('../utils/projectConstantsHandler');
 
 async function synthesizeSpeech(segment) {
     return new Promise(async (resolve, reject) => {
@@ -16,51 +17,69 @@ async function synthesizeSpeech(segment) {
         await fs.ensureDir(TEMP_PATH);
         const uniqueId = `tts_output_${Date.now()}.wav`;
         const outputPath = path.join(TEMP_PATH, uniqueId);
-        const scriptPath = path.join(__dirname, 'tts', 'handler.py');
 
         const state = stateManager.getState();
-        const ttsModel = state?.config?.tts?.model || 'piper';
+        const constants = projectConstantsHandler.getConstantsSync();
+        
+        // Tách biệt và dọn dẹp các fallback tts mặc định sang Constants [H]
+        const ttsModel = state?.config?.tts?.model || constants.tts?.defaultModel || 'piper';
+        const defaultTone = constants.tts?.defaultTone || 'friendly';
 
-        const args = [
-            scriptPath,
-            '--text', message,
-            '--tone', tone || 'friendly',
-            '--output', outputPath,
-            '--model', ttsModel,
-            '--model_dir', TTS_PIPER_MODEL
-        ];
+        log.info(`TTS Service`, `Requesting speech synthesis for tone '${tone}'...`);
 
-        log.info(`TTS Service`, `Spawning Python process for tone '${tone}'...`);
-        const pythonProcess = spawn(PYTHON_PATH, args, {
-            env: GET_PYTHON_ENV()
+        const requestData = JSON.stringify({
+            text: message,
+            tone: tone || defaultTone,
+            output_path: outputPath,
+            model_type: ttsModel,
+            model_dir: TTS_PIPER_MODEL
         });
 
-        let stdout = '';
-        let stderr = '';
-
-        pythonProcess.stdout.on('data', (data) => {
-            log.info(`TTS Python stdout: ${data}`);
-            stdout += data.toString();
-        });
-
-        pythonProcess.stderr.on('data', (data) => {
-            stderr += data.toString();
-        });
-
-        pythonProcess.on('close', async (code) => {
-            if (code === 0) {
-                if (await fs.pathExists(outputPath)) {
-                    log.info('TTS Service', 'Audio generated successfully.');
-                    resolve(outputPath);
-                } else {
-                    log.alert('TTS Service', 'Python script succeeded but output file is missing.');
-                    reject(new Error('Output file missing'));
-                }
-            } else {
-                log.alert('TTS Service Error', `Exit code: ${code}. Details: ${stderr}`);
-                reject(new Error(`TTS failed: ${stderr}`));
+        const options = {
+            hostname: '127.0.0.1',
+            port: parseInt(SPEECH_DAEMON_PORT, 10),
+            path: '/synthesize',
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(requestData)
             }
+        };
+
+        const req = http.request(options, (res) => {
+            let responseBody = '';
+            res.on('data', (chunk) => {
+                responseBody += chunk.toString();
+            });
+
+            res.on('end', async () => {
+                if (res.statusCode === 200) {
+                    if (await fs.pathExists(outputPath)) {
+                        log.info('TTS Service', 'Audio generated successfully.');
+                        resolve(outputPath);
+                    } else {
+                        log.alert('TTS Service', 'Daemon reported success but output file is missing.');
+                        reject(new Error('Output file missing'));
+                    }
+                } else {
+                    log.alert('TTS Service Error', `HTTP ${res.statusCode}: ${responseBody}`);
+                    reject(new Error(`TTS failed: ${responseBody}`));
+                }
+            });
         });
+
+        // Thiết lập thời gian chờ (timeout) để ngăn chặn kịch bản treo luồng vô hạn
+        req.setTimeout(30000, () => {
+            req.destroy(new Error("Request timeout after 30 seconds"));
+        });
+
+        req.on('error', (err) => {
+            log.alert('TTS Service Error', `Failed to connect to Speech Daemon on port ${SPEECH_DAEMON_PORT}. Ensure it is running.`);
+            reject(err);
+        });
+
+        req.write(requestData);
+        req.end();
     });
 }
 

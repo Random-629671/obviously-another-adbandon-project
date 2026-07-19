@@ -30,13 +30,13 @@ function createWindow() {
 }
 
 function sendLogToUI(logMessage) {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('log-update', logMessage);
     }
 }
 
 function sendChatMessageToUI(sender, message, meta) {
-    if (mainWindow && mainWindow.webContents) {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
         // CHUYỂN TIẾP meta chứa filename để renderer so khớp cửa sổ hoạt động
         mainWindow.webContents.send('bot-response', { type: sender, message: message, meta: meta });
 
@@ -47,7 +47,7 @@ function sendChatMessageToUI(sender, message, meta) {
             }
         }
     } else {
-        console.log("Could not send chat message to UI: mainWindow is not available.");
+        console.log("Could not send chat message to UI: mainWindow is not available or destroyed.");
     }
 }
 
@@ -78,12 +78,23 @@ app.whenReady().then(async () => {
     });
 });
 
-app.on('window-all-closed', async () => {
-    if (chatbotService) {
-        log.warn("All windows closed. Shutting down.");
-        await chatbotService.summarizeAndAnalyze();
-    }
+let isCleanedUp = false;
 
+app.on('before-quit', async (e) => {
+    if (!isCleanedUp && chatbotService) {
+        e.preventDefault(); // Ngăn chặn thoát mặc định để dọn dẹp bất đồng bộ an toàn
+        log.warn("Shutting down gracefully...");
+        try {
+            await chatbotService.summarizeAndAnalyze();
+        } catch (err) {
+            log.alert("Error during shutdown analysis", err);
+        }
+        isCleanedUp = true;
+        app.quit(); // Thực hiện thoát thực tế sau khi hoàn thành
+    }
+});
+
+app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
         app.quit();
     }

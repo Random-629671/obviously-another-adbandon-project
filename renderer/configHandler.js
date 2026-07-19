@@ -97,9 +97,12 @@ async function saveChanges() {
                 value = JSON.parse(value);
             } catch (e) {}
         } else {
-            // Check if string can be numeric
-            if (value !== "" && !isNaN(value)) {
-                value = Number(value);
+            // Kiểm tra tính toàn vẹn của chuỗi và kiểu số an toàn
+            if (value !== "" && typeof value === 'string' && value.trim() !== "" && !isNaN(value)) {
+                const num = Number(value);
+                if (Number.isSafeInteger(num) || !isNaN(num)) {
+                    value = num;
+                }
             }
         }
         
@@ -121,10 +124,17 @@ function setNestedValue(obj, path, value) {
     let current = obj;
     for (let i = 0; i < path.length - 1; i++) {
         const part = path[i];
+        // Bộ lọc dọn sạch các thuộc tính nhạy cảm để ngăn chặn Prototype Pollution
+        if (part === '__proto__' || part === 'constructor' || part === 'prototype') {
+            return; 
+        }
         if (!current[part]) current[part] = {};
         current = current[part];
     }
-    current[path[path.length - 1]] = value;
+    const lastPart = path[path.length - 1];
+    if (lastPart !== '__proto__' && lastPart !== 'constructor' && lastPart !== 'prototype') {
+        current[lastPart] = value;
+    }
 }
 
 export function initConfig() {

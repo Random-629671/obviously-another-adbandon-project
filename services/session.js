@@ -9,6 +9,9 @@ class Session {
         this.turns = [];
         this.filename = filename; // Lưu vết tên file tương ứng của session
         
+        // Khởi tạo hàng đợi ghi tuần tự chống Race Condition
+        this.writeQueue = Promise.resolve();
+        
         this.isInited = this.init(filename);
         log.info(`Session ${this.sessionId} initialized.`);
     }
@@ -34,11 +37,17 @@ class Session {
 
         this.turns.push(turn);
         
-        try {
-            await fileManager.appendTurnToSession(this.sessionId, turn);
-        } catch (e) {
-            log.alert("Error adding turn to session:", e);
-        }
+        // Đẩy tiến trình ghi tệp vào hàng đợi tuần tự
+        this.writeQueue = this.writeQueue.then(async () => {
+            try {
+                await fileManager.appendTurnToSession(this.sessionId, turn);
+            } catch (e) {
+                log.alert("Error adding turn to session:", e);
+            }
+        });
+        
+        // Đợi tiến trình ghi hiện tại hoàn tất trước khi kết thúc hàm
+        await this.writeQueue;
     }
 
     getTurns() {

@@ -4,18 +4,25 @@
  * Bridges HTTP/WebSocket clients to multiple MCP servers.
  * Handles STDIO servers (spawned processes) and HTTP servers.
  * Automatically adapts Project's config.json mcpServers.
+ *
+ * [REFACTORING C] Extracted internal tools into utils/mcpInternalTools.js
+ * [CONSTANT EXTERNALIZATION H] Dynamic loading from projectConstants.json
  */
 
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, exec, execSync } = require('child_process');
+const projectConstantsHandler = require('./projectConstantsHandler');
+const mcpInternalTools = require('./mcpInternalTools');
 
-let PORT = 3001;
+// Nạp hằng số dự án [H]
+const constants = projectConstantsHandler.getConstantsSync();
+
+let PORT = constants.mcp?.defaultProxyPort || 3001;
 const CONFIG_FILE = path.join(__dirname, '../config.json');
 
-// Read port dynamically from config if defined
 try {
   if (fs.existsSync(CONFIG_FILE)) {
     const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
@@ -83,7 +90,6 @@ function loadConfig() {
             args: srv.args || [],
             env: srv.env || {},
             enabled: srv.enabled !== false,
-            // FIX 4: Ánh xạ đầy đủ các thuộc tính của máy chủ loại SSE/HTTP vào config chuyển tiếp
             url: srv.url,
             type: srv.type,
             transport: srv.transport
@@ -133,8 +139,23 @@ const UVX = findUvx();
 
 // ─── State ──────────────────────────────────────────────────────────────────
 const serverSessions = new Map();
-const MCP_PROTOCOL_VERSION = '2024-11-05';
+const MCP_PROTOCOL_VERSION = constants.mcp?.protocolVersion || '2024-11-05';
 let initialLoadComplete = false;
+
+// ─── Windows Tree-kill Process Utility ───────────────────────────────────────
+function killProcess(proc) {
+  if (!proc || proc.pid === undefined) return;
+  const pid = proc.pid;
+  if (os.platform() === 'win32') {
+    try {
+      execSync(`taskkill /F /T /PID ${pid}`);
+    } catch (err) {
+      try { proc.kill(); } catch (e) {}
+    }
+  } else {
+    try { proc.kill('SIGTERM'); } catch (e) {}
+  }
+}
 
 // ─── STDIO Session ───────────────────────────────────────────────────────────
 function spawnStdioServer(srvConfig) {
@@ -152,7 +173,6 @@ function spawnStdioServer(srvConfig) {
     resolvedArgs = args;
   }
 
-  // GIỮ NGUYÊN: Bọc dấu nháy kép cho command trên Windows khi đường dẫn chứa khoảng trắng hoặc là đường dẫn tuyệt đối
   const spawnCmd = isWindows && (cmd.includes(' ') || path.isAbsolute(cmd)) ? `"${cmd}"` : cmd;
 
   console.log(`[Proxy] Spawning: ${name}`);
@@ -265,7 +285,6 @@ function spawnStdioServer(srvConfig) {
     get tools() { return tools; },
     set tools(v) { tools = v; },
     get alive() { 
-      // Kiểm tra tiến trình thời gian thực bằng cách gửi tín hiệu kiểm tra không phá hủy '0'
       if (proc && proc.pid !== undefined) {
         try {
           process.kill(proc.pid, 0);
@@ -298,6 +317,11 @@ function createHttpSession(srvConfig) {
 
     debugLog(`[${name}] HTTP Sending:`, body);
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, 15000); // Đặt cấu hình ngắt luồng 15 giây chuẩn chống treo vô hạn
+
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -307,7 +331,10 @@ function createHttpSession(srvConfig) {
           ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
         },
         body,
+        signal: controller.signal,
       });
+
+      clearTimeout(timeoutId);
 
       const sid = res.headers.get('mcp-session-id');
       if (sid) sessionId = sid;
@@ -327,7 +354,8 @@ function createHttpSession(srvConfig) {
         return { jsonrpc: '2.0', error: { message: `Non-JSON response: ${text.substring(0, 100)}` } };
       }
     } catch (e) {
-      return { jsonrpc: '2.0', error: { message: e.message } };
+      clearTimeout(timeoutId);
+      return { jsonrpc: '2.0', error: { message: `HTTP Request Failed or Timed Out: ${e.message}` } };
     }
   }
 
@@ -363,6 +391,9 @@ function createHttpSession(srvConfig) {
   }
 
   function sendNotification(method, params = {}) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
     return fetch(url, {
       method: 'POST',
       headers: {
@@ -370,7 +401,12 @@ function createHttpSession(srvConfig) {
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
       },
       body: JSON.stringify({ jsonrpc: '2.0', method, params }),
-    }).then(() => {}).catch(() => {});
+      signal: controller.signal
+    }).then(() => {
+      clearTimeout(timeoutId);
+    }).catch(() => {
+      clearTimeout(timeoutId);
+    });
   }
 
   const session = {
@@ -488,31 +524,50 @@ async function startAllServers() {
   }));
 
   initialLoadComplete = true;
-  const total = [...serverSessions.values()].reduce((s, sess) => s + sess.tools.length, 0);
+  const total = [...serverSessions.values()].reduce((s, sess) => s + sess.tools.length, 0) + mcpInternalTools.toolDefinitions.length;
   console.log(`\n[Proxy] Ready — Loaded ${serverSessions.size} server(s), total ${total} tool(s).`);
 }
 
 // ─── HTTP Server ─────────────────────────────────────────────────────────────
 const MIME = { 'Content-Type': 'application/json' };
 const CORS = {
-  'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': '*',
 };
 
-function json(res, data, status = 200) {
-  res.writeHead(status, MIME, CORS);
+function json(res, data, status = 200, reqOrigin = '') {
+  res.writeHead(status, {
+    ...MIME,
+    ...CORS,
+    'Access-Control-Allow-Origin': reqOrigin || 'file://'
+  });
   res.end(JSON.stringify(data, null, 2));
 }
 
-function jsonRpc(res, data) {
-  res.writeHead(200, MIME, CORS);
+function jsonRpc(res, data, reqOrigin = '') {
+  res.writeHead(200, {
+    ...MIME,
+    ...CORS,
+    'Access-Control-Allow-Origin': reqOrigin || 'file://'
+  });
   res.end(JSON.stringify(data));
 }
 
 const server = http.createServer(async (req, res) => {
+  const reqOrigin = req.headers.origin || '';
+  const isLocalRequest = !reqOrigin || reqOrigin === 'null' || reqOrigin.startsWith('file://') || reqOrigin.startsWith('vscode-webview://');
+
+  if (!isLocalRequest) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Forbidden: External access denied.');
+    return;
+  }
+
   if (req.method === 'OPTIONS') {
-    res.writeHead(200, CORS);
+    res.writeHead(200, {
+      ...CORS,
+      'Access-Control-Allow-Origin': reqOrigin || 'file://'
+    });
     res.end();
     return;
   }
@@ -526,8 +581,8 @@ const server = http.createServer(async (req, res) => {
       status: initialLoadComplete ? "ready" : "initializing",
       servers: [...serverSessions.values()].map(s => ({
         id: s.id, name: s.name, alive: s.alive, tools: s.tools.length,
-      })),
-    });
+      })).concat([{ id: mcpInternalTools.INTERNAL_SERVER_ID, name: mcpInternalTools.INTERNAL_SERVER_NAME, alive: true, tools: mcpInternalTools.toolDefinitions.length }]),
+    }, 200, reqOrigin);
     return;
   }
 
@@ -538,11 +593,17 @@ const server = http.createServer(async (req, res) => {
         tools.push({ ...tool, serverName: session.name, serverId: session.id });
       }
     }
+    
+    // Nạp tự động các hằng số công cụ nội bộ [C]
+    mcpInternalTools.toolDefinitions.forEach(tool => {
+      tools.push(tool);
+    });
+
     json(res, { 
       status: initialLoadComplete ? "ready" : "initializing",
       tools, 
       count: tools.length 
-    });
+    }, 200, reqOrigin);
     return;
   }
 
@@ -555,14 +616,19 @@ const server = http.createServer(async (req, res) => {
         const method = req2.method;
         const params = req2.params;
 
-        if (method === 'listTools') {
+        if (method === 'tools/list') {
           const allTools = [];
           for (const session of serverSessions.values()) {
             for (const tool of session.tools) {
               allTools.push({ ...tool, serverName: session.name, serverId: session.id });
             }
           }
-          jsonRpc(res, { jsonrpc: '2.0', id: req2.id, result: { tools: allTools } });
+          
+          mcpInternalTools.toolDefinitions.forEach(tool => {
+            allTools.push(tool);
+          });
+
+          jsonRpc(res, { jsonrpc: '2.0', id: req2.id, result: { tools: allTools } }, reqOrigin);
           return;
         }
 
@@ -579,18 +645,30 @@ const server = http.createServer(async (req, res) => {
           debugLog('  tool name:', params?.name);
           debugLog('  tool arguments:', JSON.stringify(params?.arguments, null, 2));
 
-          if (!session) {
-            jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: 'Server session not found' } });
+          // 1. CHẶN VÀ ĐIỀU PHỐI DỄ DÀNG SANG MODULE MCP INTERNAL TOOLS [C]
+          if (mcpInternalTools.isInternalTool(params?.name)) {
+            try {
+              const result = await mcpInternalTools.handleToolCall(params.name, params.arguments);
+              jsonRpc(res, { jsonrpc: '2.0', id: req2.id, result }, reqOrigin);
+            } catch (e) {
+              debugError(`  ${params.name} error:`, e.message);
+              jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: e.message } }, reqOrigin);
+            }
             return;
           }
 
-          // Kiểm tra hoạt động động ngay khi nhận lệnh gọi tool call
+          // 2. Chuyển tiếp sang các mcp server phụ thuộc (STDIO / SSE)
+          if (!session) {
+            jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: 'Server session not found' } }, reqOrigin);
+            return;
+          }
+
           if (!session.alive) {
             jsonRpc(res, { 
               jsonrpc: '2.0', 
               id: req2.id, 
               error: { message: `MCP Server '${session.name}' is offline or terminated. Cannot execute tool.` } 
-            });
+            }, reqOrigin);
             return;
           }
 
@@ -600,16 +678,16 @@ const server = http.createServer(async (req, res) => {
 
           try {
             const result = await session.sendRequest(method, req2.params || {});
-            jsonRpc(res, result);
+            jsonRpc(res, result, reqOrigin);
           } catch (e) {
             debugError('  tools/call error:', e.message);
-            jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: e.message } });
+            jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: e.message } }, reqOrigin);
           }
           return;
         }
 
         if (!session) {
-          jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: 'Server session not found' } });
+          jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: 'Server session not found' } }, reqOrigin);
           return;
         }
 
@@ -618,17 +696,20 @@ const server = http.createServer(async (req, res) => {
         }
 
         const result = await session.sendRequest(method, req2.params || {});
-        jsonRpc(res, result);
+        jsonRpc(res, result, reqOrigin);
 
       } catch (e) {
         debugError('[Proxy] /mcp error:', e.message);
-        jsonRpc(res, { jsonrpc: '2.0', error: { message: e.message } });
+        jsonRpc(res, { jsonrpc: '2.0', error: { message: e.message } }, reqOrigin);
       }
     });
     return;
   }
 
-  res.writeHead(404, CORS);
+  res.writeHead(404, {
+    ...CORS,
+    'Access-Control-Allow-Origin': reqOrigin || 'file://'
+  });
   res.end('Not found');
 });
 
@@ -641,7 +722,22 @@ server.listen(PORT, async () => {
 process.on('SIGINT', () => {
   console.log('\n[Proxy] Shutting down...');
   for (const session of serverSessions.values()) {
-    try { session.proc?.kill(); } catch {}
+    try { killProcess(session.proc); } catch {}
   }
   server.close(() => process.exit(0));
+});
+
+process.on('SIGTERM', () => {
+  console.log('\n[Proxy] Terminating...');
+  for (const session of serverSessions.values()) {
+    try { killProcess(session.proc); } catch {}
+  }
+  server.close(() => process.exit(0));
+});
+
+process.on('SIGHUP', () => {
+  for (const session of serverSessions.values()) {
+    try { killProcess(session.proc); } catch {}
+  }
+  process.exit(0);
 });

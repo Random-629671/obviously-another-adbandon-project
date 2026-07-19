@@ -1,47 +1,63 @@
-const { spawn } = require('child_process');
+const http = require('http');
 const path = require('path');
 const log = require('../utils/logger.js');
-const { PYTHON_PATH, STT_MODEL_PATH, GET_PYTHON_ENV } = require('../utils/pythonConfig');
+const { STT_MODEL_PATH, SPEECH_DAEMON_PORT } = require('../utils/pythonConfig');
 
 function transcribeAudio(filePath) {
     return new Promise((resolve, reject) => {
-        const scriptPath = path.join(__dirname, 'stt', 'handler.py');
-        
-        log.info('STT Service', `Running STT on: ${path.basename(filePath)}`);
+        log.info('STT Service', `Requesting transcription for: ${path.basename(filePath)}`);
 
-        const pythonProcess = spawn(PYTHON_PATH, [
-            scriptPath, 
-            filePath, 
-            '--model_dir', STT_MODEL_PATH
-        ], {
-            env: GET_PYTHON_ENV()
+        const requestData = JSON.stringify({
+            file_path: filePath,
+            model_dir: STT_MODEL_PATH
         });
 
-        let transcription = '';
-        let errorOutput = '';
-
-        pythonProcess.stdout.on('data', (data) => {
-            transcription += data.toString();
-        });
-
-        pythonProcess.stderr.on('data', (data) => {
-            errorOutput += data.toString();
-        });
-
-        pythonProcess.on('close', (code) => {
-            if (code == 0) {
-                log.info('STT Service', `Transcription successful: ${transcription.trim()}`);
-                resolve(transcription.trim());
-            } else {
-                log.alert('STT Service Error', `Python script exited with code ${code}. Error: ${errorOutput}`);
-                reject(new Error(`Python script error: ${errorOutput}`));
+        const options = {
+            hostname: '127.0.0.1',
+            port: parseInt(SPEECH_DAEMON_PORT, 10),
+            path: '/transcribe',
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(requestData)
             }
+        };
+
+        const req = http.request(options, (res) => {
+            let responseBody = '';
+            res.on('data', (chunk) => {
+                responseBody += chunk.toString();
+            });
+
+            res.on('end', () => {
+                if (res.statusCode === 200) {
+                    try {
+                        const parsed = JSON.parse(responseBody);
+                        log.info('STT Service', `Transcription successful: ${parsed.text}`);
+                        resolve(parsed.text);
+                    } catch (err) {
+                        log.alert('STT Service Error', `Failed to parse transcription response: ${err.message}`);
+                        reject(err);
+                    }
+                } else {
+                    log.alert('STT Service Error', `HTTP ${res.statusCode}: ${responseBody}`);
+                    reject(new Error(`Daemon HTTP error ${res.statusCode}: ${responseBody}`));
+                }
+            });
         });
 
-        pythonProcess.on('error', (err) => {
-            log.alert('STT Service Error', `Error spawning Python process: ${err.message}`);
+        // Thiết lập thời gian chờ (timeout) để ngăn chặn kịch bản treo luồng vô hạn
+        req.setTimeout(30000, () => {
+            req.destroy(new Error("Request timeout after 30 seconds"));
+        });
+
+        req.on('error', (err) => {
+            log.alert('STT Service Error', `Failed to connect to Speech Daemon on port ${SPEECH_DAEMON_PORT}. Ensure it is running.`);
             reject(err);
         });
+
+        req.write(requestData);
+        req.end();
     });
 }
 

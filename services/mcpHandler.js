@@ -1,5 +1,13 @@
+/**
+ * services/mcpHandler.js
+ * Trình kết nối MCP: Đồng bộ danh sách công cụ từ Proxy và thực thi các Tool Calls.
+ *
+ * [CONSTANT EXTERNALIZATION H] Dynamic loading from projectConstants.json
+ */
+
 const log = require('../utils/logger.js');
 const fileMng = require('../utils/fileMng.js');
+const projectConstantsHandler = require('../utils/projectConstantsHandler');
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -10,6 +18,10 @@ class McpManager {
     }
 
     async initialize() {
+        const constants = projectConstantsHandler.getConstantsSync();
+        const defaultPort = constants.mcp?.defaultProxyPort || 3001;
+        this.proxyUrl = `http://localhost:${defaultPort}`;
+
         try {
             const config = await fileMng.readConfig();
             if (config.mcp_proxy_port) {
@@ -19,14 +31,16 @@ class McpManager {
 
         log.info(`[MCP Manager] Connecting to MCP Proxy at ${this.proxyUrl}...`);
 
-        const maxRetries = 40; 
-        const intervalMs = 500;
+        // Tách biệt cấu hình retry rải rác sang Constants tập trung [H]
+        const maxRetries = constants.mcp?.initRetryAttempts || 40; 
+        const intervalMs = constants.mcp?.initRetryIntervalMs || 500;
         let retries = 0;
         let isLoadedSuccessfully = false;
 
         while (retries < maxRetries) {
             try {
-                const res = await fetch(`${this.proxyUrl}/tools`);
+                // Tích hợp AbortSignal.timeout phòng thủ chống nghẽn
+                const res = await fetch(`${this.proxyUrl}/tools`, { signal: AbortSignal.timeout(10000) });
                 if (res.ok) {
                     const data = await res.json();
                     
@@ -64,23 +78,29 @@ class McpManager {
 
         const serverId = toolInfo.serverId;
 
-        // KIỂM TRA ĐỘNG TRẠNG THÁI ALIVE CỦA MCP SERVER TRƯỚC KHI THỰC THI
-        try {
-            const statusRes = await fetch(`${this.proxyUrl}/`);
-            if (statusRes.ok) {
-                const statusData = await statusRes.json();
-                const targetServer = statusData.servers ? statusData.servers.find(s => s.id === serverId) : null;
-                if (!targetServer || !targetServer.alive) {
-                    throw new Error(`Máy chủ MCP '${toolInfo.serverName}' đang ngoại tuyến hoặc đã bị dừng.`);
+        if (serverId !== 'internal-companion-helper') {
+            try {
+                // Tích hợp AbortSignal.timeout phòng thủ khi kiểm tra trạng thái máy chủ
+                const statusRes = await fetch(`${this.proxyUrl}/`, { signal: AbortSignal.timeout(5000) });
+                if (statusRes.ok) {
+                    const statusData = await statusRes.json();
+                    const targetServer = statusData.servers ? statusData.servers.find(s => s.id === serverId) : null;
+                    if (!targetServer || !targetServer.alive) {
+                        throw new Error(`Máy chủ MCP '${toolInfo.serverName}' đang ngoại tuyến hoặc đã bị dừng.`);
+                    }
                 }
+            } catch (err) {
+                log.warn(`[MCP Manager] Cảnh báo kiểm tra trạng thái MCP: ${err.message}. Tiếp tục gửi yêu cầu.`);
             }
-        } catch (err) {
-            log.warn(`[MCP Manager] Cảnh báo kiểm tra trạng thái MCP: ${err.message}. Tiếp tục gửi yêu cầu.`);
         }
 
         log.info(`[MCP Manager] Routing tool call '${toolName}' to proxy server '${toolInfo.serverName}' (${serverId})...`);
 
+        const constants = projectConstantsHandler.getConstantsSync();
+        const timeoutMs = constants.mcp?.toolCallTimeoutMs || 30000;
+
         try {
+            // Tích hợp AbortSignal.timeout khi thực thi hành động gọi công cụ
             const res = await fetch(`${this.proxyUrl}/mcp?server=${serverId}`, {
                 method: 'POST',
                 headers: {
@@ -94,7 +114,8 @@ class McpManager {
                         name: toolName,
                         arguments: args
                     }
-                })
+                }),
+                signal: AbortSignal.timeout(timeoutMs)
             });
 
             if (!res.ok) {
@@ -104,6 +125,16 @@ class McpManager {
             const data = await res.json();
             if (data.error) {
                 throw new Error(data.error.message || JSON.stringify(data.error));
+            }
+
+            if (toolName === "update_user_notebook") {
+                try {
+                    const stateManager = require('./stateManager.js');
+                    await stateManager.reloadState('notebook');
+                    log.info(`[MCP Manager] Hot-reloaded 'notebook' state successfully.`);
+                } catch (reloadErr) {
+                    log.alert(`[MCP Manager] Failed to reload 'notebook' state:`, reloadErr.message);
+                }
             }
 
             return data.result;

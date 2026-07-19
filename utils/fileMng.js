@@ -37,35 +37,70 @@ async function saveMediaAttachments(sessionId, attachments) {
             continue;
         }
 
-        const content = att.data || att.text || '';
+        let buffer = null;
         const isBinary = att.type === 'image' || att.type === 'video';
+
+        // TỐI ƯU HÓA: Đọc tệp trực tiếp từ ổ cứng ở tiến trình Main Process bằng đường dẫn tuyệt đối
+        if (att.path) {
+            try {
+                if (await fs.pathExists(att.path)) {
+                    buffer = await fs.readFile(att.path);
+                } else {
+                    log.warn(`[File Manager] File path does not exist on disk: ${att.path}`);
+                }
+            } catch (readErr) {
+                log.alert(`[File Manager] Lỗi đọc tệp tin đính kèm từ path: ${att.path}`, readErr);
+            }
+        }
+
+        // Dự phòng (fallback): Sử dụng dữ liệu base64 thô truyền tải kiểu cũ nếu không tìm thấy tệp từ path
+        if (!buffer) {
+            const content = att.data || att.text || '';
+            if (content) {
+                buffer = isBinary ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf8');
+            }
+        }
+
         let hash = null;
         let cloudUrl = att.cloudUrl || null;
+        let finalData = att.data;
+        let finalText = att.text;
 
-        if (content) {
+        if (buffer) {
             // Tính toán hash SHA-256 từ nội dung tệp tin đính kèm
-            const buffer = isBinary ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf8');
             hash = crypto.createHash('sha256').update(buffer).digest('hex');
 
-            // Tự động tải lên đám mây đối với tệp nhị phân (Ảnh/Video)
             if (isBinary) {
+                // Tự động tải lên đám mây đối với tệp nhị phân (Ảnh/Video)
                 try {
                     cloudUrl = await mediaUploader.uploadIfNeeded(buffer, att.name || 'file', att.mimeType);
                 } catch (uploadErr) {
                     log.warn(`[File Manager] Không thể tải tệp tin lên Cloud: ${att.name || 'unnamed'}. Lỗi: ${uploadErr.message}`);
                 }
+
+                // Nếu tải lên Cloud thành công, giải phóng bộ nhớ (set undefined).
+                // Nếu thất bại (VD mất mạng), giữ lại Base64 trong finalData làm cơ chế dự phòng an toàn.
+                if (cloudUrl) {
+                    finalData = undefined;
+                } else if (!finalData) {
+                    finalData = buffer.toString('base64');
+                }
+            } else {
+                // Đối với tệp văn bản thường, lưu trực tiếp chuỗi văn bản thô
+                finalText = buffer.toString('utf8');
             }
         }
 
-        // Lưu trữ thông tin đính kèm kèm theo mã băm (hash) thay vì refPath cục bộ
+        // Lưu trữ thông tin đính kèm kèm theo mã băm (hash)
         savedAttachments.push({
             type: att.type,
             name: att.name,
             mimeType: att.mimeType,
             hash: hash,
-            data: att.data,
-            text: att.text,
-            cloudUrl: cloudUrl
+            data: finalData,
+            text: finalText,
+            cloudUrl: cloudUrl,
+            path: att.path
         });
     }
     return savedAttachments;
@@ -129,7 +164,7 @@ async function getHistoryIndex() {
     const indexPath = path.join(HISTORY_SESSION_PATH, 'historyIndex.json');
     await fs.ensureDir(HISTORY_SESSION_PATH);
     
-    let indexData = { folders: {}, root: [], titles: {} };
+    let indexData = { folders: {}, root: [], titles: {}, projectKnowledge: {} };
     if (await fs.pathExists(indexPath)) {
         try {
             indexData = await fs.readJson(indexPath);
@@ -141,6 +176,7 @@ async function getHistoryIndex() {
     if (!indexData.titles) indexData.titles = {};
     if (!indexData.folders) indexData.folders = {};
     if (!indexData.root) indexData.root = [];
+    if (!indexData.projectKnowledge) indexData.projectKnowledge = {};
     
     const files = await getHistorySessions();
     const indexedFiles = new Set([
@@ -191,6 +227,12 @@ async function deleteHistorySession(filename) {
     try {
         if (await fs.pathExists(filePath)) {
             await fs.remove(filePath);
+            
+            // Nếu xóa đúng phiên đang active, giải phóng toàn bộ tham chiếu bộ nhớ đệm
+            if (currentSessionHistoryPath && path.basename(currentSessionHistoryPath) === filename) {
+                currentSessionHistoryPath = null;
+                activeSessionCache = null;
+            }
             
             const indexData = await getHistoryIndex();
             indexData.root = indexData.root.filter(f => f !== filename);

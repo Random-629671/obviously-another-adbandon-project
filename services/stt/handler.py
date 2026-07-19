@@ -17,6 +17,13 @@ def transcribe_audio(file_path, model_path):
         sys.exit(1)
 
 if __name__ == "__main__":
+    # Thiết lập luồng stdout sử dụng UTF-8 trên Windows để tránh lỗi mã hóa ký tự tiếng Việt
+    if sys.platform == "win32":
+        try:
+            sys.stdout.reconfigure(encoding='utf-8')
+        except AttributeError:
+            pass
+
     parser = argparse.ArgumentParser()
     parser.add_argument("file_path", help="Path to audio file")
     parser.add_argument("--model_dir", required=True, help="Path to Faster-Whisper model")

@@ -25,19 +25,103 @@ class BaseProvider {
         return "";
     }
 
-    cleanAndParseJSON(rawText) {
-        if (!rawText) return null;
+    /**
+     * Thuật toán sửa đổi chuỗi JSON phòng thủ (Robust JSON Repair)
+     * Giúp hệ thống không sập luồng khi mô hình bị ngắt đột ngột (truncated) hoặc sai định dạng thô
+     */
+    repairJSONString(jsonStr) {
+        let repaired = jsonStr.trim();
+
+        // 1. Tự động đóng các cặp dấu ngoặc kép, ngoặc nhọn, ngoặc vuông bị thiếu TRƯỚC
+        let openBraces = 0;
+        let openBrackets = 0;
+        let inString = false;
+        let escapeNext = false;
+
+        for (let i = 0; i < repaired.length; i++) {
+            const char = repaired[i];
+            if (escapeNext) {
+                escapeNext = false;
+                continue;
+            }
+            if (char === '\\') {
+                escapeNext = true;
+                continue;
+            }
+            if (char === '"') {
+                inString = !inString;
+                continue;
+            }
+            if (!inString) {
+                if (char === '{') openBraces++;
+                else if (char === '}') openBraces--;
+                else if (char === '[') openBrackets++;
+                else if (char === ']') openBrackets--;
+            }
+        }
+
+        // Nếu chuỗi bị đứt gãy lúc đang viết dở dang, chủ động đóng dấu ngoặc kép
+        if (inString) {
+            repaired += '"';
+        }
+
+        // Bổ sung các ngoặc đóng bị khuyết
+        while (openBrackets > 0) {
+            repaired += ']';
+            openBrackets--;
+        }
+        while (openBraces > 0) {
+            repaired += '}';
+            openBraces--;
+        }
+
+        // 2. Thoát hiểm các ký tự xuống dòng vật lý nằm bên trong chuỗi SAU khi chuỗi đã được khép góc an toàn
+        repaired = repaired.replace(/(:\s*"[^"]*)"\s*(?=,|\})/g, (match, p1) => {
+            return p1.replace(/\n/g, '\\n') + '",';
+        });
+
+        // 3. Loại bỏ dấu phẩy dư thừa ở phần cuối mảng hoặc đối tượng (Trailing commas)
+        repaired = repaired.replace(/,\s*([\]}])/g, '$1');
+
+        return repaired;
+    }
+
+    cleanAndParseJSON(rawText, fallbackObj = null) {
+        if (!rawText) return fallbackObj;
         let cleaned = rawText.trim();
-        if (cleaned.startsWith("```json")) {
-            cleaned = cleaned.slice(7);
-        } else if (cleaned.startsWith("```")) {
-            cleaned = cleaned.slice(3);
+
+        // Sử dụng Regex định vị khối JSON an toàn giữa cặp ngoặc nhọn đầu tiên và cuối cùng
+        const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+            cleaned = jsonMatch[0];
+        } else {
+            // Cắt giảm khối mã markdown nếu không tìm thấy cặp ngoặc nhọn cân bằng (rất hiếm)
+            if (cleaned.startsWith("```json")) {
+                cleaned = cleaned.slice(7);
+            } else if (cleaned.startsWith("```")) {
+                cleaned = cleaned.slice(3);
+            }
+            if (cleaned.endsWith("```")) {
+                cleaned = cleaned.slice(0, -3);
+            }
+            cleaned = cleaned.trim();
         }
-        if (cleaned.endsWith("```")) {
-            cleaned = cleaned.slice(0, -3);
+
+        // Sửa chữa phòng thủ trước khi tiến hành parse JSON chính thức
+        cleaned = this.repairJSONString(cleaned);
+
+        try {
+            return JSON.parse(cleaned);
+        } catch (e) {
+            log.warn("[BaseProvider] Phân tích JSON thất bại sau khi sửa đổi, trả về cấu trúc thô mặc định. Lỗi:", e.message);
+            if (fallbackObj !== null) {
+                return fallbackObj;
+            }
+            return {
+                overallTone: "neutral",
+                segments: [{ tone: "neutral", message: rawText }]
+            };
         }
-        cleaned = cleaned.trim();
-        return JSON.parse(cleaned);
     }
 
     getNestedValue(obj, pathStr) {

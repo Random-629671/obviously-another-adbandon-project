@@ -17,11 +17,11 @@
     }
   },
   "gemma-4-31b-it": {
-    "provider": "gemini",
+    "provider": "openai",
     "capacity": {
       "isNativeTools": true,
       "isMultimodal": true,
-      "reasoningPath": "candidates.0.groundingMetadata"
+      "reasoningPath": ""
     },
     "params": {
       "temperature": 1,

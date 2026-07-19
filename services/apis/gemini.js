@@ -3,6 +3,7 @@ const log = require('../../utils/logger.js');
 const { GoogleGenAI } = require('@google/genai');
 const promptGen = require('../../data/prompt/promptGen.js');
 const modelParamsHandler = require('../../utils/modelParamsHandler.js');
+const projectConstantsHandler = require('../../utils/projectConstantsHandler');
 
 const defaultDailySummarySchema = {
     type: 'OBJECT',
@@ -59,27 +60,35 @@ class GeminiProvider extends BaseProvider {
     async init(config, state, toolList) {
         this.state = state;
         this.toolList = toolList;
+        const constants = projectConstantsHandler.getConstantsSync();
+        
         const apiKey = config.apis?.ext || config.apis?.gemini?.apiKey || process.env.GEMINI_API_KEY;
         this.chatAPI = new GoogleGenAI({ apiKey: apiKey });
 
-        this.modelNameChat = config.apis?.gemini?.model || "gemini-2.5-flash";
+        const defaultModel = constants.defaults?.model || "gemini-2.5-flash";
+        this.modelNameChat = config.apis?.gemini?.model || defaultModel;
         this.modelNameSummarizeAnalyze = this.modelNameChat;
 
-        this.modelParams = await modelParamsHandler.getParams(this.modelNameChat);
-        this.capacity = await modelParamsHandler.getCapacity(this.modelNameChat);
+        this.modelParams = (await modelParamsHandler.getParams(this.modelNameChat)) || {};
+        this.capacity = (await modelParamsHandler.getCapacity(this.modelNameChat)) || { isMultimodal: false, isNativeTools: false };
     }
 
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
         log.debug(`Gemini sendMessage requested. Prompt: ${JSON.stringify(prompt)}`);
         try {
-            const chatMode = this.state.config.chat_mode || "neuro";
+            const constants = projectConstantsHandler.getConstantsSync();
+            const chatMode = this.state.config.chatMode || constants.defaults?.chatMode || "neuro";
+            
+            // Truyền trực tiếp config từ RAM vào getSystemInstruction để ngăn đọc ổ đĩa đồng bộ liên tục
             const ins = promptGen.getSystemInstruction(
                 this.state.persona,
                 this.state.historyLite,
                 this.state.interestData,
                 this.state.notebook,
                 this.state.example,
-                chatMode
+                chatMode,
+                null,
+                this.state.config
             );
 
             const combinedTurns = this.combineSequentialTurns([...historyTurns, ...prompt], this.capacity.isMultimodal);
@@ -124,7 +133,7 @@ class GeminiProvider extends BaseProvider {
                                     delay: { type: 'NUMBER' },
                                     message: { type: 'STRING' }
                                 },
-                                required: ["tone", "message"]
+                                required: ["tone", "delay", "message"] // Đã bổ sung "delay" để đảm bảo strict-compliant
                             }
                         }
                     },
@@ -151,10 +160,10 @@ class GeminiProvider extends BaseProvider {
             }
 
             if (config.temperature === undefined && this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
-                config.temperature = 1.0;
+                config.temperature = constants.defaults?.temperature || 1.0;
             }
             if (config.maxOutputTokens === undefined && this.modelParams?.max_tokens !== "remove" && this.modelParams?.max_tokens !== "REMOVE") {
-                config.maxOutputTokens = 4096;
+                config.maxOutputTokens = constants.defaults?.maxTokens || 4096;
             }
 
             if (chatMode === "normal" && onChunk) {
@@ -282,6 +291,7 @@ class GeminiProvider extends BaseProvider {
 
     async dailySummary(prompt) {
         log.debug("Gemini dailySummary initiated");
+        const constants = projectConstantsHandler.getConstantsSync();
         const config = {
             responseMimeType: 'application/json',
             responseSchema: this.dailySummarySchema
@@ -293,7 +303,7 @@ class GeminiProvider extends BaseProvider {
                 if (key === "max_tokens") {
                     config.maxOutputTokens = val;
                 } else if (key === "temperature") {
-                    config.temperature = 0.2;
+                    config.temperature = constants.defaults?.summarizeTemperature || 0.2;
                 } else if (key === "top_p") {
                     config.topP = val;
                 } else if (key === "top_k") {
@@ -303,7 +313,7 @@ class GeminiProvider extends BaseProvider {
         }
 
         if (config.temperature === undefined && this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
-            config.temperature = 0.2;
+            config.temperature = constants.defaults?.summarizeTemperature || 0.2;
         }
 
         try {
@@ -329,8 +339,14 @@ class GeminiProvider extends BaseProvider {
         }
     }
 
+    async overrideSummary(prompt) {
+        // Fallback backward compatibility route mapping
+        return this.overallSummary(prompt);
+    }
+
     async overallSummary(prompt) {
         log.debug("Gemini overallSummary initiated");
+        const constants = projectConstantsHandler.getConstantsSync();
         const config = {
             responseMimeType: 'application/json',
             responseSchema: this.overallSummarySchema
@@ -342,7 +358,7 @@ class GeminiProvider extends BaseProvider {
                 if (key === "max_tokens") {
                     config.maxOutputTokens = val;
                 } else if (key === "temperature") {
-                    config.temperature = 0.2;
+                    config.temperature = constants.defaults?.summarizeTemperature || 0.2;
                 } else if (key === "top_p") {
                     config.topP = val;
                 } else if (key === "top_k") {
@@ -352,7 +368,7 @@ class GeminiProvider extends BaseProvider {
         }
 
         if (config.temperature === undefined && this.modelParams?.temperature !== "remove" && this.modelParams?.temperature !== "REMOVE") {
-            config.temperature = 0.2;
+            config.temperature = constants.defaults?.summarizeTemperature || 0.2;
         }
 
         try {
@@ -384,8 +400,11 @@ class GeminiProvider extends BaseProvider {
 
         for (const turn of turns) {
             let role = turn.role === "model" ? "model" : turn.role;
-            // FIX: Ánh xạ system thành user để bảo toàn tính tuần tự lịch sử trong contents
-            if (role === "system") {
+            
+            // Sửa đổi cơ chế gán vai trò an toàn cho Gemini tool results
+            if (turn.toolResult) {
+                role = "tool"; // Bắt buộc phải là "tool" đối với phản hồi thực thi hàm
+            } else if (role === "system") {
                 role = "user";
             }
 
@@ -396,7 +415,6 @@ class GeminiProvider extends BaseProvider {
 
             const parts = [];
 
-            // 1. Ánh xạ Native Tool Call (Lượt phản hồi model chứa yêu cầu gọi tool mcp)
             if (turn.role === "model" && turn.toolCalls && turn.toolCalls.length > 0) {
                 if (textContent) {
                     parts.push({ text: textContent });
@@ -410,8 +428,7 @@ class GeminiProvider extends BaseProvider {
                     });
                 });
             }
-            // 2. Ánh xạ Native Tool Response (Lượt phản hồi hệ thống chứa kết quả thực thi mcp)
-            else if (turn.role === "system" && turn.toolResult) {
+            else if (role === "tool" && turn.toolResult) {
                 let resObj = {};
                 try {
                     resObj = JSON.parse(turn.toolResult.text);
@@ -428,7 +445,6 @@ class GeminiProvider extends BaseProvider {
                     }
                 });
             }
-            // 3. Các loại tệp tin đính kèm và văn bản thông thường
             else {
                 const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
                 if (turnAttachments && turnAttachments.length > 0) {

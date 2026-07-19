@@ -1,3 +1,19 @@
+/**
+ * data/prompt/promptGen.js
+ * Bộ tạo Prompt hệ thống thích ứng tự động lồng ghép Persona, Tri thức tích lũy, bối cảnh dự án, cấu hình Coding Mode và các Prompt Đa Đặc vụ Swarm.
+ */
+
+const fs = require('fs-extra');
+const path = require('path');
+const fileManager = require('../../utils/fileMng.js');
+const projectConstantsHandler = require('../../utils/projectConstantsHandler');
+
+// Cấu hình lưu trữ cache sơ đồ codebase nhằm ngăn nghẽn luồng Electron Event Loop
+let cachedCodebaseMap = "";
+let lastScanTime = 0;
+let lastWorkspacePath = "";
+const SCAN_CACHE_TIMEOUT = 30000; // Bộ đệm 30 giây
+
 function getEmotionIndex(persona) {
     if (!persona.emotions || Object.keys(persona.emotions).length === 0) {
         return "No emotions are available.";
@@ -13,9 +29,173 @@ function getEmotionIndex(persona) {
     return emotionIns.join("\n");
 }
 
-function getSystemInstruction(persona, historyLite, interestData, notebook, example, chatMode = "neuro") {
+function getProjectKnowledgeSync() {
+    try {
+        const currentPath = fileManager.currentSessionHistoryPath();
+        if (!currentPath) return null;
+
+        const filename = path.basename(currentPath);
+        const dataDir = path.dirname(currentPath);
+        const indexPath = path.join(dataDir, 'historyIndex.json');
+
+        if (!fs.existsSync(indexPath)) return null;
+
+        const indexData = fs.readJsonSync(indexPath);
+        if (!indexData || !indexData.folders) return null;
+
+        let currentFolder = null;
+        for (const folderName of Object.keys(indexData.folders)) {
+            const files = indexData.folders[folderName] || [];
+            if (files.includes(filename)) {
+                currentFolder = folderName;
+                break;
+            }
+        }
+
+        if (currentFolder && indexData.projectKnowledge && indexData.projectKnowledge[currentFolder]) {
+            return {
+                folderName: currentFolder,
+                knowledge: indexData.projectKnowledge[currentFolder]
+            };
+        }
+    } catch (err) {
+        // Safe fallback to prevent breaking system prompt generation on read errors
+    }
+    return null;
+}
+
+function generateCodebaseMap(workspacePath, maxDepth = 4) {
+    if (!workspacePath || !fs.existsSync(workspacePath)) {
+        return "Workspace directory not found or not specified.";
+    }
+
+    const now = Date.now();
+    // Trả về dữ liệu từ cache ngay lập tức nếu chưa quá thời gian TIMEOUT và trùng đường dẫn workspace
+    if (cachedCodebaseMap && lastWorkspacePath === workspacePath && (now - lastScanTime < SCAN_CACHE_TIMEOUT)) {
+        return cachedCodebaseMap;
+    }
+
+    const constants = projectConstantsHandler.getConstantsSync();
+    
+    const ignoreList = constants.workspace?.ignoreFolders || [
+        'node_modules', '.git', 'dist', 'build', 'out', '.venv', 'env', 'venv',
+        '__pycache__', 'target', '.next', '.nuxt', '.cache', 'bower_components',
+        '.idea', '.vscode', 'media_cache.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'
+    ];
+
+    const ignoreExtensions = constants.workspace?.ignoreExtensions || [
+        '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.mp4', '.mp3', '.wav', '.flac',
+        '.pdf', '.zip', '.tar', '.gz', '.rar', '.7z', '.exe', '.dll', '.so', '.dylib',
+        '.woff', '.woff2', '.ttf', '.eot', '.ico', '.map'
+    ];
+
+    const limitFiles = constants.workspace?.maxFilesPrompt || 150;
+    const actualMaxDepth = constants.workspace?.maxDepth || maxDepth;
+
+    let lines = [];
+    
+    function traverse(currentDir, currentDepth = 0) {
+        if (currentDepth > actualMaxDepth) return;
+        
+        let files;
+        try {
+            files = fs.readdirSync(currentDir);
+        } catch (e) {
+            return;
+        }
+
+        for (const file of files) {
+            if (ignoreList.includes(file)) continue;
+            
+            const fullPath = path.join(currentDir, file);
+            let stats;
+            try {
+                stats = fs.statSync(fullPath);
+            } catch (e) {
+                continue;
+            }
+
+            if (stats.isDirectory()) {
+                const indent = '  '.repeat(currentDepth);
+                lines.push(`${indent}📁 ${file}/`);
+                traverse(fullPath, currentDepth + 1);
+            } else {
+                const ext = path.extname(file).toLowerCase();
+                if (ignoreExtensions.includes(ext)) continue;
+
+                const indent = '  '.repeat(currentDepth);
+                const sizeKB = (stats.size / 1024).toFixed(1);
+                lines.push(`${indent}📄 ${file} (${sizeKB} KB)`);
+            }
+        }
+    }
+
+    traverse(workspacePath);
+
+    // Giới hạn số lượng file để tránh phình ngữ cảnh (bloat prompt)
+    if (lines.length > limitFiles) {
+        lines = lines.slice(0, limitFiles);
+        lines.push('  ... [and more files, use grep_workspace_search to find more]');
+    }
+
+    cachedCodebaseMap = lines.join('\n');
+    lastScanTime = now;
+    lastWorkspacePath = workspacePath;
+
+    return cachedCodebaseMap;
+}
+
+function getSystemInstruction(persona, historyLite, interestData, notebook, example, chatMode = "neuro", projectKnowledge = null, config = null) {
     const regularName = notebook?.user?.regularname || "User";
     const relationship = notebook?.user?.relationship || "friend";
+
+    // Tự động nạp tri thức dự án nếu không truyền rõ ràng
+    let activeProjectKnowledge = projectKnowledge;
+    if (!activeProjectKnowledge) {
+        activeProjectKnowledge = getProjectKnowledgeSync();
+    }
+
+    let projectPart = "";
+    if (activeProjectKnowledge && activeProjectKnowledge.knowledge && activeProjectKnowledge.knowledge.summary) {
+        const pk = activeProjectKnowledge.knowledge;
+        projectPart = `\n\n--- ACTIVE PROJECT CONTEXT (Folder: "${activeProjectKnowledge.folderName}") ---\n` +
+                      `You are currently assisting the user within the scope of this project/folder.\n` +
+                      `Project Summary:\n${pk.summary}\n`;
+        if (pk.keywords && pk.keywords.length > 0) {
+            projectPart += `Key technologies and concepts: ${pk.keywords.join(', ')}\n`;
+        }
+        projectPart += `Use this context to tailor your responses, understand references to codebases, and maintain project continuity.\n` +
+                       `--------------------------------------------------\n`;
+    }
+
+    let codingModePart = "";
+    try {
+        // Tận dụng đối tượng config được truyền trực tiếp từ RAM để tránh đọc I/O đĩa cứng đồng bộ lặp lại
+        let configData = config;
+        if (!configData) {
+            const configPath = path.join(__dirname, '../../config.json');
+            if (fs.existsSync(configPath)) {
+                configData = fs.readJsonSync(configPath);
+            }
+        }
+
+        if (configData && configData.coding_mode_active && configData.workspace_path) {
+            const codebaseMap = generateCodebaseMap(configData.workspace_path);
+            codingModePart = `\n\n--- PROFESSIONAL CODING MODE ACTIVE ---\n` +
+                             `You are operating in Professional Coding Mode.\n` +
+                             `Current Workspace Directory: "${configData.workspace_path}"\n` +
+                             `Below is the thin structure map of the user's active codebase:\n` +
+                             `\`\`\`\n${codebaseMap}\n\`\`\`\n` +
+                             `Rules for Coding Mode:\n` +
+                             `1. You have access to filesystem MCP tools (like read_workspace_file, write_workspace_file, patch_workspace_file, and grep_workspace_search).\n` +
+                             `2. Do NOT hallucinate the content of any file. If you need to see the exact implementation, structure, or content of a file in the workspace, ALWAYS call the read_workspace_file tool.\n` +
+                             `3. When writing code, provide precise, clean, production-ready implementation.\n` +
+                             `4. If you write code that modifies a file, you can propose edits or use write_workspace_file / patch_workspace_file tools directly to apply the changes.\n` +
+                             `--------------------------------------------------\n`;
+        }
+    } catch (err) {
+        // Safe fallback
+    }
 
     const baseInstruction = `You are ${persona.name}, a personal companion of ${regularName}. User prefer to be called ${relationship}.
 Your goal is to become a supportive partner and useful assistant.
@@ -28,7 +208,7 @@ This is your persona detail:
  - Speaking Style: ${persona.speaking_style}
  - Core Directive: ${persona.core_directive}
  - Memory Focus: ${persona.memory_focus}
- - Long-term Goals: ${persona.long_term_goals}
+ - Long-term Goals: ${persona.long_term_goals}${projectPart}${codingModePart}
 
 Here's a summary of past conversations you've had:
 ${historyLite.overallSummary != "" ? historyLite.overallSummary : "Not have yet"}
@@ -42,7 +222,8 @@ Maintain consistency with your persona.
 Mature/adult conversation (including flirting, romance, and consensual sexual topics) is permitted when the user initiates or welcomes it, provided it remains within legal and ethical bounds.
 Be as descriptive, playful, and emotionally engaging as is natural for the persona, avoiding only prohibited or non-consensual content.
 
-You are interacting with user in text message format. In reality, no one sends all their words in one go and they might have typos in messages.`;
+You are interacting with user in text message format. In reality, no one sends all their words in one go and they might have typos in messages.
+You also have access to a specialized software engineering and QA critique team (Agent Swarm). If the user asks for advanced programming challenges, complex designs, or security critiques, you can warmly recommend them to trigger this specialized multi-agent discussion loop by starting their prompt with "/swarm <request>".`;
 
     if (chatMode === "normal") {
         return `${baseInstruction}
@@ -66,7 +247,6 @@ Output schema explanation:
     + tone: The mood of that chunk of the message.
     + delay: A waiting delay between each message to make the conversation more realistic. 
     + message: The actual text for that part of response.
-- functionCalls: Deprecated field, do not use text-based function structures. Rely on native model tools instead.
 
 You can put emotion into the overall response and each segment. Each emotion has a set of behaviors that you can follow:
 ${getEmotionIndex(persona)}
@@ -91,6 +271,32 @@ Override behavior: force do requested action with highest priority.
 `;
 
     return instruction;
+}
+
+function getProjectKnowledgePrompt(folderName, sessionsData) {
+    const sessionsText = sessionsData.map(s => `Session Title: ${s.title}\nContent:\n${s.content}`).join('\n\n---\n\n');
+    return `
+You are an AI assistant tasked with creating a comprehensive "Project Knowledge" summary for a specific folder/project named "${folderName}".
+This folder contains multiple chat sessions. Below are the titles and chat logs of these sessions.
+
+SESSIONS IN FOLDER "${folderName}":
+${sessionsText}
+
+Please analyze the context, goals, technical decisions, and current progress of the project described in these chats. Output a JSON object containing the following keys and format:
+- "summary": (string) Create a concise but comprehensive summary of the project, including its purpose, main technologies, status, and what has been accomplished.
+- "keywords": (array of strings) Identify key technical keywords, frameworks, or project-specific terms (e.g., ["Electron", "MCP Proxy", "Live2D", "Lip-sync"]).
+
+{
+    "type": "object",
+    "properties": {
+        "summary": { "type": "string" },
+        "keywords": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["summary", "keywords"]
+}
+
+Do NOT include markdown formatting or reasoning. Respond with ONLY the raw JSON object.
+`;
 }
 
 function getDailySummarizeAnalyzePrompt(historyLite, currentDayText) {
@@ -193,6 +399,16 @@ function getProactiveMessagePrompt(persona, historyLite, interestData, notebook,
     const regularName = notebook?.user?.regularname || "User";
     const relationship = notebook?.user?.relationship || "friend";
 
+    // Nạp tự động bối cảnh dự án để tạo tin nhắn proactive khớp ngữ cảnh
+    const activeProjectKnowledge = getProjectKnowledgeSync();
+    let projectPart = "";
+    if (activeProjectKnowledge && activeProjectKnowledge.knowledge && activeProjectKnowledge.knowledge.summary) {
+        const pk = activeProjectKnowledge.knowledge;
+        projectPart = `\n\n--- ACTIVE PROJECT CONTEXT (Folder: "${activeProjectKnowledge.folderName}") ---\n` +
+                      `Project Summary: ${pk.summary}\n` +
+                      `--------------------------------------------------\n`;
+    }
+
     return `You are ${persona.name}, a personal companion of ${regularName}. User prefer to be called ${relationship}.
 Your goal is become a supportive partner and useful assistant.
 
@@ -204,7 +420,7 @@ This is your persona detail:
  - Speaking Style: ${persona.speaking_style}
  - Core Directive: ${persona.core_directive}
  - Memory Focus: ${persona.memory_focus}
- - Long-term Goals: ${persona.long_term_goals}
+ - Long-term Goals: ${persona.long_term_goals}${projectPart}
 
 Here's a summary of past conversations you've had:
 ${historyLite.overallSummary != "" ? historyLite.overallSummary : "Not have yet"}
@@ -266,8 +482,55 @@ Rules:
 - Opening message should invite response.
 - Seed user message should be plausible and non-awkward even if read without context.
 - Avoid anything that feels scripted or forced.
-- If history suggests the user enjoys flirty/romantic tone, you may lightly hint at it (within allowed limits).
+- If history suggests the user enjoy flirty/romantic tone, you may lightly hint at it (within allowed limits).
 `;
+}
+
+function getSwarmCoderPrompt(coderAgent, swarmQuery) {
+    const projectStringHandler = require('../../utils/projectStringHandler.js');
+    return `Bạn là đặc vụ chuyên trách: ${coderAgent.name} (${projectStringHandler.getString('swarm_coder_role')}).
+Chỉ dẫn hoạt động của bạn: ${coderAgent.systemPrompt}
+
+Yêu cầu thực thi của người dùng: "${swarmQuery}"
+
+Hãy xây dựng giải pháp và viết mã nguồn thật chi tiết, tối ưu, dễ đọc và giải thích các điểm quan trọng trong giải thuật của bạn.`;
+}
+
+function getSwarmReviewerPrompt(reviewerAgent, swarmQuery, coderDraft) {
+    const projectStringHandler = require('../../utils/projectStringHandler.js');
+    return `Bạn là đặc vụ chuyên trách phản biện: ${reviewerAgent.name} (${projectStringHandler.getString('swarm_reviewer_role')}).
+Chỉ dẫn hoạt động của bạn: ${reviewerAgent.systemPrompt}
+
+Yêu cầu ban đầu của người dùng: "${swarmQuery}"
+
+Bản thảo giải pháp từ đặc vụ Lập trình viên (Coder Agent):
+"""
+${coderDraft}
+"""
+
+Hãy đóng vai trò chuyên gia kiểm thử và bảo mật khó tính. Hãy phân tích kỹ lưỡng bản thảo trên: tìm ra các lỗ hổng bảo mật, lỗi logic, các ca kiểm thử biên chưa được xử lý, vấn đề về hiệu năng và đề xuất cách tối ưu cụ thể. Hãy phản biện một cách mang tính xây dựng nhưng cực kỳ sắc sảo.`;
+}
+
+function getSwarmConsolidatorPrompt(managerAgent, swarmQuery, coderDraft, reviewerCritique) {
+    return `Bạn là ${managerAgent.name}.
+Chỉ dẫn hoạt động của bạn: ${managerAgent.systemPrompt}
+
+Yêu cầu ban đầu của người dùng: "${swarmQuery}"
+
+Bản phác thảo từ Coder Agent:
+"""
+${coderDraft}
+"""
+
+Ý kiến phản biện từ Reviewer Agent:
+"""
+${reviewerCritique}
+"""
+
+Hãy tiến hành tổng hợp toàn bộ phiên thảo luận. Khắc phục tất cả những lỗi/vấn đề mà đặc vụ Reviewer đã chỉ ra để hoàn thiện bản thảo từ Coder thành một giải pháp tối ưu, hoàn mỹ nhất có thể. Hãy trình bày cấu trúc rõ ràng:
+1. **Tổng hợp & Cải tiến**: Tóm tắt các điểm lỗi đã được phát hiện và cách nhóm đặc vụ đã thống nhất sửa đổi.
+2. **Giải pháp Tối ưu Cuối cùng**: Cung cấp mã nguồn hoặc tài liệu giải pháp hoàn chỉnh đã được tinh chỉnh triệt để.
+3. **Điểm sáng Kỹ thuật**: Giải thích tại sao giải pháp cuối cùng này tối ưu vượt trội hơn bản phác thảo đầu tiên.`;
 }
 
 async function contextLoader(funcName, funcArgs) {}
@@ -278,5 +541,9 @@ module.exports = {
     getOverallSummarizePrompt,
     getProactiveMessagePrompt,
     getInitalMessagePrompt,
+    getProjectKnowledgePrompt,
+    getSwarmCoderPrompt,
+    getSwarmReviewerPrompt,
+    getSwarmConsolidatorPrompt,
     contextLoader
 };

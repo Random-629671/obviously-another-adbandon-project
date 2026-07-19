@@ -2,7 +2,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 const { marked } = require('marked');
 const hljs = require('highlight.js');
 
-// Định nghĩa cấu trúc Renderer tùy chỉnh tương thích API marked v12+
 const customRenderer = {
     code(token) {
         const code = token.text || "";
@@ -16,7 +15,6 @@ const customRenderer = {
                 highlighted = code;
             }
         } else {
-            // TỐI ƯU HÓA: Loại bỏ hoàn toàn hljs.highlightAuto để tránh block CPU chính khi gõ chữ
             highlighted = code
                 .replace(/&/g, "&amp;")
                 .replace(/</g, "&lt;")
@@ -24,6 +22,13 @@ const customRenderer = {
         }
         
         return `<pre class="hljs markdown-code-block"><code class="language-${lang}">${highlighted}</code></pre>`;
+    },
+    // Chặn đứng các hành vi tiêm nhiễm mã HTML độc hại bằng cách chuyển đổi thực thể
+    html(token) {
+        return token.text
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
     }
 };
 
@@ -45,6 +50,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveConfigFile: (payload) => ipcRenderer.invoke('save-config-file', payload),
     
     getConfig: () => ipcRenderer.invoke('get-config'),
+    
+    getProjectConstants: () => ipcRenderer.invoke('get-project-constants'),
+    getProjectStrings: () => ipcRenderer.invoke('get-project-strings'),
 
     getHistorySessions: () => ipcRenderer.invoke('get-history-sessions'),
     loadHistorySession: (filename) => ipcRenderer.invoke('load-history-session', filename),

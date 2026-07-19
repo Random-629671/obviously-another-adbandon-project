@@ -1,5 +1,3 @@
-// File: renderer/uiMng.js
-
 export const UIElements = {
     tabs: document.querySelectorAll('.tab-button'),
     contents: document.querySelectorAll('.tab-content'),
@@ -13,17 +11,26 @@ export const UIElements = {
     configSaveButton: document.getElementById('config-save-button'),
 };
 
+export function escapeHTML(str) {
+    if (!str) return '';
+    return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
 export function markdownToHTML(text) {
     if (!text) return "";
     return window.electronAPI.markdownToHTML(text);
 }
 
-// Hàm bổ trợ quét khối code và thêm nút sao chép thông minh
 export function addCopyButtons(container) {
     if (!container) return;
     const preBlocks = container.querySelectorAll('pre');
     preBlocks.forEach(pre => {
-        if (pre.querySelector('.copy-code-btn')) return; // Tránh chèn trùng lặp
+        if (pre.querySelector('.copy-code-btn')) return;
 
         pre.style.position = 'relative';
 
@@ -37,7 +44,6 @@ export function addCopyButtons(container) {
             const codeElement = pre.querySelector('code');
             const code = codeElement ? codeElement.innerText : pre.innerText;
             
-            // Loại bỏ ký tự nút copy nếu bị dính vào văn bản thu được
             const cleanCode = code.replace(/📋|✅/g, '').trim();
 
             navigator.clipboard.writeText(cleanCode).then(() => {
@@ -52,7 +58,6 @@ export function addCopyButtons(container) {
     });
 }
 
-// Sửa đổi hàm addChatMessage() để hiển thị khối MCP chuyên biệt và tệp tin đính kèm dạng Video
 export function addChatMessage(sender, message, timestamp, thoughts = "", index = null, attachments = [], callId = null, toolCalls = null, toolResult = null) {
     const wrapper = document.createElement('div');
     wrapper.classList.add('message', sender);
@@ -61,7 +66,6 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         wrapper.dataset.index = index;
     }
 
-    // 1. XỬ LÝ TOOL RESULT (KẾT QUẢ MCP)
     const isMcpResult = (toolResult) || (typeof message === 'string' && (message.startsWith('📥') || message.includes('MCP Result for')) && sender === 'bot');
     if (sender === 'bot' && isMcpResult) {
         const resultId = toolResult ? toolResult.id : callId;
@@ -69,7 +73,6 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         if (resultId) {
             matchingCall = UIElements.chatWindow.querySelector(`.mcp-container.calling[data-call-id="${resultId}"]`);
         } else {
-            // Fallback sang container cuối cùng nếu không tìm thấy ID (live chat fallback)
             matchingCall = UIElements.chatWindow.querySelector('.mcp-container.calling:last-of-type');
         }
 
@@ -93,17 +96,17 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
                 isTruncated = true;
             }
 
+            const truncatedStr = isTruncated ? window.getString('mcp_preview_truncated') : '';
             resultBox.innerHTML = `
-                <div class="mcp-preview-header">📥 Response Preview ${isTruncated ? '(Truncated)' : ''}</div>
+                <div class="mcp-preview-header">${window.getString('mcp_preview_header', truncatedStr)}</div>
                 <div class="mcp-preview-body">${markdownToHTML(displayContent)}</div>
             `;
             addCopyButtons(resultBox);
             matchingCall.appendChild(resultBox);
             UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
-            return matchingCall.parentElement; // Kết nối thành công, trả về container cha
+            return matchingCall.parentElement;
         }
 
-        // Dự phòng: Kết xuất thành khối kết quả độc lập nếu không thấy block gọi tương ứng
         const mcpContainer = document.createElement('div');
         mcpContainer.className = `mcp-container result`;
         if (resultId) {
@@ -111,7 +114,7 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         }
         const mcpHeader = document.createElement('div');
         mcpHeader.className = 'mcp-header';
-        mcpHeader.textContent = '📥 MCP Tool Result';
+        mcpHeader.textContent = window.getString('mcp_tool_result');
         const mcpContent = document.createElement('div');
         mcpContent.className = 'mcp-content';
         mcpContent.innerHTML = markdownToHTML(toolResult ? toolResult.text : message);
@@ -123,10 +126,8 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         return wrapper;
     }
 
-    // 2. XỬ LÝ TOOL CALL (LỆNH GỌI MCP)
     const isMcpCall = (toolCalls && toolCalls.length > 0) || (typeof message === 'string' && (message.startsWith('🛠️') || message.includes('Calling MCP Tool')) && sender === 'bot');
     if (sender === 'bot' && isMcpCall) {
-        // Nếu nạp từ lịch sử lưu trữ JSON có chứa mảng toolCalls gốc
         if (toolCalls && toolCalls.length > 0) {
             toolCalls.forEach(tc => {
                 const mcpContainer = document.createElement('div');
@@ -135,9 +136,9 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
 
                 const mcpHeader = document.createElement('div');
                 mcpHeader.className = 'mcp-header';
-                mcpHeader.textContent = '🛠️ MCP Tool Call';
+                mcpHeader.textContent = window.getString('mcp_tool_call');
 
-                const formattedMsg = `🛠️ **Calling MCP Tool:** \`${tc.name}\`\n\`\`\`json\n${JSON.stringify(tc.args, null, 2)}\n\`\`\``;
+                const formattedMsg = window.getString('mcp_calling', tc.name, JSON.stringify(tc.args, null, 2));
                 const mcpContent = document.createElement('div');
                 mcpContent.className = 'mcp-content';
                 mcpContent.innerHTML = markdownToHTML(formattedMsg);
@@ -148,7 +149,6 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
                 wrapper.appendChild(mcpContainer);
             });
         } else {
-            // Live chat fallback
             const mcpContainer = document.createElement('div');
             mcpContainer.className = `mcp-container calling`;
             if (callId) {
@@ -157,7 +157,7 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
 
             const mcpHeader = document.createElement('div');
             mcpHeader.className = 'mcp-header';
-            mcpHeader.textContent = '🛠️ MCP Tool Call';
+            mcpHeader.textContent = window.getString('mcp_tool_call');
 
             const mcpContent = document.createElement('div');
             mcpContent.className = 'mcp-content';
@@ -200,7 +200,7 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         
         const thoughtHeader = document.createElement('div');
         thoughtHeader.className = 'thought-header';
-        thoughtHeader.textContent = '🧠 Thinking Process';
+        thoughtHeader.textContent = window.getString('thinking_process');
         
         const thoughtContent = document.createElement('div');
         thoughtContent.className = 'thought-content';
@@ -245,8 +245,15 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
                 const imgWrapper = document.createElement('div');
                 imgWrapper.className = 'bubble-attachment-image';
                 const img = document.createElement('img');
-                // Ưu tiên sử dụng cloudUrl trực tiếp để kết xuất hình ảnh
                 img.src = att.cloudUrl || (att.data ? `data:${att.mimeType || 'image/jpeg'};base64,${att.data}` : '');
+                
+                // Giải phóng bộ đệm Object URL tạm thời khi kết xuất ảnh hoàn tất để dọn dẹp RAM
+                img.onload = () => {
+                    if (img.src.startsWith('blob:')) {
+                        URL.revokeObjectURL(img.src);
+                    }
+                };
+
                 img.onclick = () => {
                     const win = window.open();
                     win.document.write(`<img src="${img.src}" style="max-width:100%; max-height:100%; display:block; margin:auto;" />`);
@@ -257,10 +264,17 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
                 const vidWrapper = document.createElement('div');
                 vidWrapper.className = 'bubble-attachment-video';
                 const video = document.createElement('video');
-                // Ưu tiên sử dụng cloudUrl trực tiếp để phát video
                 video.src = att.cloudUrl || (att.data ? `data:${att.mimeType || 'video/mp4'};base64,${att.data}` : '');
                 video.controls = true;
                 video.playsInline = true;
+
+                // Giải phóng bộ đệm Object URL tạm thời khi nạp frame dữ liệu video đầu tiên
+                video.onloadeddata = () => {
+                    if (video.src.startsWith('blob:')) {
+                        URL.revokeObjectURL(video.src);
+                    }
+                };
+
                 vidWrapper.appendChild(video);
                 attContainer.appendChild(vidWrapper);
             } else if (att.type === 'text') {
@@ -269,7 +283,10 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
                 
                 const textHeader = document.createElement('div');
                 textHeader.className = 'attachment-text-header';
-                textHeader.innerHTML = `📄 <strong>${att.name || 'Attached Code File'}</strong> <span class="toggle-indicator">▼</span>`;
+                
+                // Lọc sạch tên tệp đính kèm để triệt tiêu lỗ hổng Stored XSS
+                const nameLabel = escapeHTML(att.name || window.getString('attached_code_file_default'));
+                textHeader.innerHTML = `${window.getString('attached_code_file', nameLabel)} <span class="toggle-indicator">▼</span>`;
                 
                 const textBody = document.createElement('pre');
                 textBody.className = 'attachment-text-body';

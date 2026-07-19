@@ -672,7 +672,7 @@ body, html { margin: 0; padding: 0; font-family: var(--font-main); height: 100vh
     pointer-events: auto;
 }
 
-/* GIAO DIỆN TEXTAREA CHỈNH SỬA TIN NHẮN (EDIT MODE) */
+/* GIAO DIỆN TEXTAREA CHỈNH SỬA TIN NHỚ (EDIT MODE) */
 .edit-textarea {
     width: 100% !important;
     min-height: 160px;
@@ -873,4 +873,86 @@ pre:hover .copy-code-btn {
     background: rgba(0, 0, 0, 0.25) !important;
     margin: 4px 0 0 0 !important;
     border: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+/* ==========================================
+   LIVE2D WIDGET FLOATING STYLING
+   ========================================== */
+#live2d-container {
+    position: fixed;
+    bottom: 20px;
+    right: 22vw; /* Khoảng cách an toàn để tránh chồng đè Panel bên phải (20vw) */
+    width: 260px;
+    height: 340px;
+    z-index: 999;
+    background: rgba(30, 31, 34, 0.85); /* Tăng mật độ đục nhẹ thay thế cho blur để nâng cao hiệu năng */
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    will-change: transform, opacity;
+    /* Áp dụng transform cho kịch bản thu nhỏ mượt mà */
+    transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1), 
+                opacity 0.3s ease, 
+                background 0.3s ease;
+}
+
+#live2d-container.collapsed {
+    transform: scale(0.6);
+    transform-origin: bottom right;
+    background: var(--bg-primary);
+    opacity: 0.8;
+}
+
+.live2d-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 10px;
+    background: rgba(0, 0, 0, 0.25);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    user-select: none;
+}
+
+#live2d-drag-handle {
+    cursor: move;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: bold;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-grow: 1;
+}
+#live2d-drag-handle:hover {
+    color: white;
+}
+
+#live2d-toggle-btn {
+    background: none;
+    border: none;
+    cursor: pointer;
+    font-size: 11px;
+    color: var(--text-muted);
+    padding: 2px 6px;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+#live2d-toggle-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: white;
+}
+
+#live2d-canvas {
+    flex-grow: 1;
+    width: 100%;
+    height: calc(100% - 32px);
+    transition: opacity 0.25s ease;
+}
+
+#live2d-container.collapsed #live2d-canvas {
+    opacity: 0;
+    pointer-events: none;
 }

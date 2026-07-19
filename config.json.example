@@ -1,21 +1,21 @@
 {
-  "waiting_time": 90,
+  "waitingTime": 90,
   "username": "",
-  "summary_time": 6,
-  "inactive_wait_time_minute": 1,
+  "summaryTime": 6,
+  "inactiveWaitTimeMinute": 1,
   "provider": "nvidia",
-  "chat_mode": "normal",
-  "send_keybind": "ctrl_enter",
-  "title_generation": {
+  "chatMode": "normal",
+  "sendKeybind": "ctrl_enter",
+  "titleGeneration": {
     "enabled": true,
     "provider": "gemini",
-    "model": "gemma-4-31b-it"
+    "model": "gemini-2.5-flash"
   },
   "proactive": {
     "enabled": true,
-    "max_tries": 3,
-    "init_prompt": "You loaded on user system but they didn't send any message. Try to start the conversation first.",
-    "idle_prompt": "User had gone for some time. Try to continue the conversation by continue/change topic or random message based on your persona."
+    "maxTries": 3,
+    "initPrompt": "You loaded on user system but they didn't send any message. Try to start the conversation first.",
+    "idlePrompt": "User had gone for some time. Try to continue the conversation by continue/change topic or random message based on your persona."
   },
   "apis": {
     "gemini": {
@@ -33,7 +33,7 @@
       "model": "minimaxai/minimax-m3"
     }
   },
-  "media_uploader": {
+  "mediaUploader": {
     "enabled": true,
     "provider": "dropbox",
     "dropbox": {
@@ -42,7 +42,7 @@
       "clientSecret": "YOUR_DROPBOX_APP_SECRET",
       "refreshToken": "YOUR_DROPBOX_REFRESH_TOKEN"
     },
-    "google_drive": {
+    "googleDrive": {
       "serviceAccountKey": {
         "type": "service_account",
         "project_id": "your-project-id",
@@ -61,12 +61,6 @@
     "enabled": false
   },
   "mcpServers": {
-    "filesystem_ext": {
-      "command": "node",
-      "args": [
-        "D:\\Projects\\fs-ext\\index.js"
-      ]
-    },
     "exa": {
       "type": "sse",
       "url": "https://mcp.exa.ai/mcp"
@@ -82,7 +76,7 @@
       "args": [
         "-y",
         "@modelcontextprotocol/server-filesystem",
-        "L:\\LLMSandbox"
+        "/path/to/your/workspace"
       ]
     }
   }

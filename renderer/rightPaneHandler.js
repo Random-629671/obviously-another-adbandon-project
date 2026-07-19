@@ -11,12 +11,53 @@ export async function initRightPane() {
     const addParamForm = document.getElementById('add-param-form');
     const confirmAddParamBtn = document.getElementById('confirm-add-param-button');
 
+    const codingModeToggle = document.getElementById('coding-mode-toggle');
+    const codingModeSettings = document.getElementById('coding-mode-settings');
+    const workspacePathInput = document.getElementById('workspace-path-input');
+    const browseWorkspaceBtn = document.getElementById('browse-workspace-btn');
+
     modelParamsData = await window.electronAPI.getConfigFile('model_param.json');
     configData = await window.electronAPI.getConfig();
 
     if (!modelParamsData) {
         paramsContainer.innerHTML = 'Error loading model parameters.';
         return;
+    }
+
+    if (configData) {
+        if (codingModeToggle) codingModeToggle.checked = !!configData.coding_mode_active;
+        if (workspacePathInput) workspacePathInput.value = configData.workspace_path || "";
+        if (codingModeSettings) {
+            codingModeSettings.style.display = configData.coding_mode_active ? 'block' : 'none';
+        }
+    }
+
+    if (codingModeToggle) {
+        codingModeToggle.addEventListener('change', () => {
+            if (codingModeSettings) {
+                codingModeSettings.style.display = codingModeToggle.checked ? 'block' : 'none';
+            }
+        });
+    }
+
+    if (browseWorkspaceBtn) {
+        browseWorkspaceBtn.addEventListener('click', async () => {
+            try {
+                if (window.electronAPI && typeof window.electronAPI.selectDirectory === 'function') {
+                    const selectedPath = await window.electronAPI.selectDirectory();
+                    if (selectedPath && workspacePathInput) {
+                        workspacePathInput.value = selectedPath;
+                    }
+                } else {
+                    const p = prompt("Please enter the absolute workspace path:", workspacePathInput ? workspacePathInput.value : "");
+                    if (p !== null && workspacePathInput) {
+                        workspacePathInput.value = p;
+                    }
+                }
+            } catch (err) {
+                console.error("Failed to select directory:", err);
+            }
+        });
     }
 
     addParamBtn.addEventListener('click', () => {
@@ -121,6 +162,10 @@ export async function initRightPane() {
             if (!configData.apis[selectedProvider]) configData.apis[selectedProvider] = {};
             configData.apis[selectedProvider].model = selectedModel;
 
+            // Save coding mode values to config.json
+            if (codingModeToggle) configData.coding_mode_active = codingModeToggle.checked;
+            if (workspacePathInput) configData.workspace_path = workspacePathInput.value.trim();
+
             await window.electronAPI.saveConfigFile({
                 filename: 'config.json',
                 data: configData
@@ -129,6 +174,11 @@ export async function initRightPane() {
 
         if (resModel.success) {
             saveButton.textContent = 'Applied Successfully!';
+            // Update Coding Mode visual badge dynamically
+            const codingModeBadge = document.getElementById('coding-mode-badge');
+            if (codingModeBadge && codingModeToggle) {
+                codingModeBadge.style.display = codingModeToggle.checked ? 'inline-block' : 'none';
+            }
         } else {
             saveButton.textContent = 'Apply Failed!';
         }
@@ -277,9 +327,16 @@ export async function initRightPane() {
         let current = obj;
         for (let i = 0; i < path.length - 1; i++) {
             const part = path[i];
+            // Bộ lọc dọn sạch các thuộc tính nhạy cảm để ngăn chặn Prototype Pollution
+            if (part === '__proto__' || part === 'constructor' || part === 'prototype') {
+                return; 
+            }
             if (!current[part]) current[part] = {};
             current = current[part];
         }
-        current[path[path.length - 1]] = value;
+        const lastPart = path[path.length - 1];
+        if (lastPart !== '__proto__' && lastPart !== 'constructor' && lastPart !== 'prototype') {
+            current[lastPart] = value;
+        }
     }
 }
