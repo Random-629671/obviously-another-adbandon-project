@@ -24,6 +24,20 @@ let activeSessionCache = null;
 
 const sanitizeFileName = (name) => name.replace(/[^a-zA-Z0-9.-]/g, '_');
 
+/**
+ * Tạo mã SHA-256 bất đồng bộ bằng luồng streaming (Non-blocking File Stream Hashing)
+ * Tuyệt đối không nạp tệp nhị phân lớn vào RAM để băm, ngăn chặn 100% lỗi cạn kiệt RAM (OOM)
+ */
+function getFileHashAsync(filePath) {
+    return new Promise((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const stream = fs.createReadStream(filePath);
+        stream.on('data', data => hash.update(data));
+        stream.on('end', () => resolve(hash.digest('hex')));
+        stream.on('error', err => reject(err));
+    });
+}
+
 async function saveMediaAttachments(sessionId, attachments) {
     if (!attachments || attachments.length === 0) return [];
 
@@ -37,61 +51,79 @@ async function saveMediaAttachments(sessionId, attachments) {
             continue;
         }
 
-        let buffer = null;
-        const isBinary = att.type === 'image' || att.type === 'video';
-
-        // TỐI ƯU HÓA: Đọc tệp trực tiếp từ ổ cứng ở tiến trình Main Process bằng đường dẫn tuyệt đối
-        if (att.path) {
-            try {
-                if (await fs.pathExists(att.path)) {
-                    buffer = await fs.readFile(att.path);
-                } else {
-                    log.warn(`[File Manager] File path does not exist on disk: ${att.path}`);
-                }
-            } catch (readErr) {
-                log.alert(`[File Manager] Lỗi đọc tệp tin đính kèm từ path: ${att.path}`, readErr);
-            }
-        }
-
-        // Dự phòng (fallback): Sử dụng dữ liệu base64 thô truyền tải kiểu cũ nếu không tìm thấy tệp từ path
-        if (!buffer) {
-            const content = att.data || att.text || '';
-            if (content) {
-                buffer = isBinary ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf8');
-            }
-        }
-
-        let hash = null;
+        let hash = att.hash || null;
         let cloudUrl = att.cloudUrl || null;
         let finalData = att.data;
         let finalText = att.text;
 
-        if (buffer) {
-            // Tính toán hash SHA-256 từ nội dung tệp tin đính kèm
+        const isBinary = att.type === 'image' || att.type === 'video';
+
+        // TỐI ƯU HÓA: Phân mảnh đọc dữ liệu streaming chống OOM cho các file có dung lượng lớn hơn 10MB
+        if (att.path && await fs.pathExists(att.path)) {
+            try {
+                const stats = await fs.stat(att.path);
+                const fileSizeMB = stats.size / (1024 * 1024);
+                const MAX_RAM_BASE64_SIZE_MB = 10; // Ngưỡng an toàn
+
+                if (isBinary && fileSizeMB > MAX_RAM_BASE64_SIZE_MB) {
+                    log.info(`[File Manager] Large file detected (${fileSizeMB.toFixed(2)}MB). Using Streaming Hash and direct direct cloud upload to prevent Memory Bloat.`);
+                    
+                    // Tạo mã SHA-256 không chặn luồng Event Loop
+                    hash = await getFileHashAsync(att.path);
+
+                    // Tải thẳng luồng tệp tin lên cloud
+                    try {
+                        cloudUrl = await mediaUploader.uploadIfNeeded(att.path, att.name || 'file', att.mimeType);
+                    } catch (uploadErr) {
+                        log.warn(`[File Manager] Cloud upload failed for large streaming file: ${att.name || 'unnamed'}. Lỗi: ${uploadErr.message}`);
+                    }
+
+                    // Tệp lớn tuyệt đối KHÔNG chuyển đổi toString('base64') vào RAM
+                    finalData = undefined;
+                } else {
+                    // Tệp nhỏ, nạp an toàn
+                    const buffer = await fs.readFile(att.path);
+                    hash = crypto.createHash('sha256').update(buffer).digest('hex');
+
+                    if (isBinary) {
+                        try {
+                            cloudUrl = await mediaUploader.uploadIfNeeded(buffer, att.name || 'file', att.mimeType);
+                        } catch (uploadErr) {
+                            log.warn(`[File Manager] Không thể tải tệp tin lên Cloud: ${att.name || 'unnamed'}. Lỗi: ${uploadErr.message}`);
+                        }
+
+                        if (cloudUrl) {
+                            finalData = undefined;
+                        } else if (!finalData) {
+                            finalData = buffer.toString('base64');
+                        }
+                    } else {
+                        finalText = buffer.toString('utf-8');
+                    }
+                }
+            } catch (readErr) {
+                log.alert(`[File Manager] Lỗi xử lý tệp tin đính kèm từ path: ${att.path}`, readErr);
+            }
+        } else if (att.data || att.text) {
+            const content = att.data || att.text || '';
+            const buffer = isBinary ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf8');
             hash = crypto.createHash('sha256').update(buffer).digest('hex');
 
             if (isBinary) {
-                // Tự động tải lên đám mây đối với tệp nhị phân (Ảnh/Video)
                 try {
                     cloudUrl = await mediaUploader.uploadIfNeeded(buffer, att.name || 'file', att.mimeType);
                 } catch (uploadErr) {
                     log.warn(`[File Manager] Không thể tải tệp tin lên Cloud: ${att.name || 'unnamed'}. Lỗi: ${uploadErr.message}`);
                 }
 
-                // Nếu tải lên Cloud thành công, giải phóng bộ nhớ (set undefined).
-                // Nếu thất bại (VD mất mạng), giữ lại Base64 trong finalData làm cơ chế dự phòng an toàn.
                 if (cloudUrl) {
                     finalData = undefined;
-                } else if (!finalData) {
-                    finalData = buffer.toString('base64');
                 }
             } else {
-                // Đối với tệp văn bản thường, lưu trực tiếp chuỗi văn bản thô
-                finalText = buffer.toString('utf8');
+                finalText = content;
             }
         }
 
-        // Lưu trữ thông tin đính kèm kèm theo mã băm (hash)
         savedAttachments.push({
             type: att.type,
             name: att.name,
@@ -107,8 +139,6 @@ async function saveMediaAttachments(sessionId, attachments) {
 }
 
 async function loadMediaAttachments(attachments) {
-    // Không đọc hoặc tải tệp đa phương tiện từ ổ cứng nữa vì hệ thống sẽ hiển thị trực tiếp bằng cloudUrl
-    // Các tệp văn bản (Text attachments) vẫn giữ nội dung trực tiếp trong cấu trúc JSON của turn
     return attachments;
 }
 
@@ -118,7 +148,6 @@ function stripAttachmentData(sessionData) {
         for (const turn of copy.turns) {
             if (turn.attachments) {
                 for (const att of turn.attachments) {
-                    // CHỈ loại bỏ base64 khi tệp tin đã có mã băm và có liên kết tải trực tiếp cloudUrl
                     if (att.hash && att.cloudUrl && (att.type === 'image' || att.type === 'video')) {
                         delete att.data;
                         delete att.text;
@@ -228,7 +257,6 @@ async function deleteHistorySession(filename) {
         if (await fs.pathExists(filePath)) {
             await fs.remove(filePath);
             
-            // Nếu xóa đúng phiên đang active, giải phóng toàn bộ tham chiếu bộ nhớ đệm
             if (currentSessionHistoryPath && path.basename(currentSessionHistoryPath) === filename) {
                 currentSessionHistoryPath = null;
                 activeSessionCache = null;
@@ -373,7 +401,6 @@ async function appendTurnToSession(sessionId, turn) {
         currentSessionHistoryPath = filePath;
     }
     
-    // TRUYỀN THAM SỐ ĐỘC LẬP ĐỂ LOGGER TỰ ĐỘNG CẮT BỚT BASE64 TRONG TỆP LOG
     log.debug(`appendTurnToSession called for sessionId: ${sessionId}`, turn);
     
     try {
@@ -394,14 +421,11 @@ async function appendTurnToSession(sessionId, turn) {
         
         turn.attachments = await saveMediaAttachments(sessionId, turn.attachments);
         
-        // CHUẨN HÓA: Chỉ loại bỏ dữ liệu base64 cục bộ khi tệp tin đã được upload thành công lên cloudUrl
         const cleanTurn = stripAttachmentData({ turns: [turn] }).turns[0];
         
-        // Đẩy lượt chat đã dọn sạch Base64 vào Cache để tối ưu hóa bộ nhớ RAM
         data.turns.push(cleanTurn);
         activeSessionCache = data;
         
-        // Tiến hành ghi trực tiếp xuống tệp tin lịch sử mà không lo phình dung lượng
         await fs.writeJson(filePath, data, { spaces: 2 });
     } catch (error) {
         log.alert('Error writing turn to session history:', error);

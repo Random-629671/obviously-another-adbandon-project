@@ -58,14 +58,8 @@ export function addCopyButtons(container) {
     });
 }
 
-export function addChatMessage(sender, message, timestamp, thoughts = "", index = null, attachments = [], callId = null, toolCalls = null, toolResult = null) {
-    const wrapper = document.createElement('div');
-    wrapper.classList.add('message', sender);
-
-    if (index !== null) {
-        wrapper.dataset.index = index;
-    }
-
+export function addChatMessage(sender, message, timestamp, thoughts = "", index = null, attachments = [], callId = null, toolCalls = null, toolResult = null, metadata = null) {
+    // 1. Xử lý hiển thị kết quả MCP (MCP Result)
     const isMcpResult = (toolResult) || (typeof message === 'string' && (message.startsWith('📥') || message.includes('MCP Result for')) && sender === 'bot');
     if (sender === 'bot' && isMcpResult) {
         const resultId = toolResult ? toolResult.id : callId;
@@ -77,8 +71,10 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         }
 
         if (matchingCall) {
-            const resultBox = document.createElement('div');
-            resultBox.className = 'mcp-result-preview';
+            const tmplPreview = document.getElementById('tmpl-mcp-result-preview');
+            const clonePreview = tmplPreview.content.cloneNode(true);
+            const resultBox = clonePreview.querySelector('.mcp-result-preview');
+
             if (resultId) {
                 resultBox.setAttribute('data-call-id', resultId);
             }
@@ -96,81 +92,95 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
                 isTruncated = true;
             }
 
-            const truncatedStr = isTruncated ? window.getString('mcp_preview_truncated') : '';
-            resultBox.innerHTML = `
-                <div class="mcp-preview-header">${window.getString('mcp_preview_header', truncatedStr)}</div>
-                <div class="mcp-preview-body">${markdownToHTML(displayContent)}</div>
-            `;
+            const truncatedStr = isTruncated ? window.getString('mcpPreviewTruncated') : '';
+            resultBox.querySelector('.mcp-preview-header').textContent = window.getString('mcpPreviewHeader', truncatedStr);
+            resultBox.querySelector('.mcp-preview-body').innerHTML = markdownToHTML(displayContent);
+
             addCopyButtons(resultBox);
             matchingCall.appendChild(resultBox);
             UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
             return matchingCall.parentElement;
         }
 
-        const mcpContainer = document.createElement('div');
-        mcpContainer.className = `mcp-container result`;
+        const tmplMcp = document.getElementById('tmpl-mcp-container');
+        const cloneMcp = tmplMcp.content.cloneNode(true);
+        const mcpContainer = cloneMcp.querySelector('.mcp-container');
+        mcpContainer.classList.add('result');
+
         if (resultId) {
             mcpContainer.setAttribute('data-call-id', resultId);
         }
-        const mcpHeader = document.createElement('div');
-        mcpHeader.className = 'mcp-header';
-        mcpHeader.textContent = window.getString('mcp_tool_result');
-        const mcpContent = document.createElement('div');
-        mcpContent.className = 'mcp-content';
+
+        mcpContainer.querySelector('.mcp-header').textContent = window.getString('mcpToolResult');
+        const mcpContent = mcpContainer.querySelector('.mcp-content');
         mcpContent.innerHTML = markdownToHTML(toolResult ? toolResult.text : message);
         addCopyButtons(mcpContent);
-        mcpContainer.appendChild(mcpHeader);
-        mcpContainer.appendChild(mcpContent);
+
+        const wrapper = document.createElement('div');
+        wrapper.classList.add('message', sender);
         wrapper.appendChild(mcpContainer);
         UIElements.chatWindow.appendChild(wrapper);
         return wrapper;
     }
 
+    // 2. Xử lý yêu cầu gọi công cụ MCP (MCP Call)
     const isMcpCall = (toolCalls && toolCalls.length > 0) || (typeof message === 'string' && (message.startsWith('🛠️') || message.includes('Calling MCP Tool')) && sender === 'bot');
     if (sender === 'bot' && isMcpCall) {
+        const wrapper = document.createElement('div');
+        wrapper.classList.add('message', sender);
+        const tmplMcp = document.getElementById('tmpl-mcp-container');
+
         if (toolCalls && toolCalls.length > 0) {
             toolCalls.forEach(tc => {
-                const mcpContainer = document.createElement('div');
-                mcpContainer.className = `mcp-container calling`;
+                const cloneMcp = tmplMcp.content.cloneNode(true);
+                const mcpContainer = cloneMcp.querySelector('.mcp-container');
+                mcpContainer.classList.add('calling');
                 mcpContainer.setAttribute('data-call-id', tc.id);
 
-                const mcpHeader = document.createElement('div');
-                mcpHeader.className = 'mcp-header';
-                mcpHeader.textContent = window.getString('mcp_tool_call');
-
-                const formattedMsg = window.getString('mcp_calling', tc.name, JSON.stringify(tc.args, null, 2));
-                const mcpContent = document.createElement('div');
-                mcpContent.className = 'mcp-content';
+                mcpContainer.querySelector('.mcp-header').textContent = window.getString('mcpToolCall');
+                const formattedMsg = window.getString('mcpCalling', tc.name, JSON.stringify(tc.args, null, 2));
+                const mcpContent = mcpContainer.querySelector('.mcp-content');
                 mcpContent.innerHTML = markdownToHTML(formattedMsg);
                 addCopyButtons(mcpContent);
 
-                mcpContainer.appendChild(mcpHeader);
-                mcpContainer.appendChild(mcpContent);
                 wrapper.appendChild(mcpContainer);
             });
         } else {
-            const mcpContainer = document.createElement('div');
-            mcpContainer.className = `mcp-container calling`;
+            const cloneMcp = tmplMcp.content.cloneNode(true);
+            const mcpContainer = cloneMcp.querySelector('.mcp-container');
+            mcpContainer.classList.add('calling');
             if (callId) {
                 mcpContainer.setAttribute('data-call-id', callId);
             }
 
-            const mcpHeader = document.createElement('div');
-            mcpHeader.className = 'mcp-header';
-            mcpHeader.textContent = window.getString('mcp_tool_call');
-
-            const mcpContent = document.createElement('div');
-            mcpContent.className = 'mcp-content';
+            mcpContainer.querySelector('.mcp-header').textContent = window.getString('mcpToolCall');
+            const mcpContent = mcpContainer.querySelector('.mcp-content');
             mcpContent.innerHTML = markdownToHTML(message);
             addCopyButtons(mcpContent);
 
-            mcpContainer.appendChild(mcpHeader);
-            mcpContainer.appendChild(mcpContent);
             wrapper.appendChild(mcpContainer);
         }
 
         UIElements.chatWindow.appendChild(wrapper);
         return wrapper;
+    }
+
+    // 3. Xử lý lượt hội thoại thông thường (User / Bot / System)
+    const tmplMsg = document.getElementById('tmpl-chat-message');
+    const cloneMsg = tmplMsg.content.cloneNode(true);
+    const wrapper = cloneMsg.querySelector('.message');
+    wrapper.classList.add(sender);
+
+    if (index !== null) {
+        wrapper.dataset.index = index;
+    }
+
+    // [CẬP NHẬT] Phát hiện metadata Swarm nội bộ để render Badge cực chất
+    if (metadata && metadata.isSwarmInternal) {
+        wrapper.classList.add('swarm-internal');
+        const agentBadge = wrapper.querySelector('.swarm-agent-badge');
+        agentBadge.style.display = 'inline-block';
+        agentBadge.textContent = `🤖 Swarm Agent: ${metadata.agentName || "Agent"}`;
     }
 
     let messageTypeClass = "";
@@ -193,193 +203,133 @@ export function addChatMessage(sender, message, timestamp, thoughts = "", index 
         wrapper.classList.add(messageTypeClass);
     }
 
+    // Render quy trình suy nghĩ (Thinking process)
     if (thoughts && sender === 'bot') {
-        const thoughtContainer = document.createElement('div');
+        const thoughtContainer = wrapper.querySelector('.thought-container');
+        thoughtContainer.style.display = 'block';
         const shouldCollapse = (message !== '...' && message !== '');
-        thoughtContainer.className = `thought-container${shouldCollapse ? ' collapsed' : ''}`;
+        if (shouldCollapse) {
+            thoughtContainer.classList.add('collapsed');
+        }
         
-        const thoughtHeader = document.createElement('div');
-        thoughtHeader.className = 'thought-header';
-        thoughtHeader.textContent = window.getString('thinking_process');
-        
-        const thoughtContent = document.createElement('div');
-        thoughtContent.className = 'thought-content';
-        
+        thoughtContainer.querySelector('.thought-header').textContent = window.getString('thinkingProcess');
+        const thoughtContent = thoughtContainer.querySelector('.thought-content');
         thoughtContent.innerHTML = markdownToHTML(thoughts);
         addCopyButtons(thoughtContent);
-        
-        thoughtContainer.appendChild(thoughtHeader);
-        thoughtContainer.appendChild(thoughtContent);
 
         thoughtContainer.addEventListener('click', (e) => {
             e.stopPropagation();
             thoughtContainer.classList.toggle('collapsed');
         });
-
-        wrapper.appendChild(thoughtContainer);
     }
 
-    const bubble = document.createElement('div');
-    bubble.classList.add('chat-bubble', sender);
-
-    const textNode = document.createElement('div');
-    textNode.className = 'message-text';
-    
+    // Render nội dung văn bản chính
+    const textNode = wrapper.querySelector('.message-text');
     if (sender === 'bot') {
         textNode.innerHTML = markdownToHTML(cleanMessage);
         addCopyButtons(textNode);
     } else {
         textNode.textContent = cleanMessage;
     }
-    
-    bubble.appendChild(textNode);
-    wrapper.appendChild(bubble);
 
+    // Render các tệp đính kèm (Attachments)
     const attachmentsList = Array.isArray(attachments) ? attachments : (attachments ? [attachments] : []);
     if (attachmentsList.length > 0) {
-        const attContainer = document.createElement('div');
-        attContainer.className = 'chat-bubble-attachments';
+        const attContainer = wrapper.querySelector('.chat-bubble-attachments');
+        attContainer.style.display = 'block';
 
         attachmentsList.forEach(att => {
             if (att.type === 'image') {
-                const imgWrapper = document.createElement('div');
-                imgWrapper.className = 'bubble-attachment-image';
-                const img = document.createElement('img');
-                img.src = att.cloudUrl || (att.data ? `data:${att.mimeType || 'image/jpeg'};base64,${att.data}` : '');
+                const tmplAtt = document.getElementById('tmpl-attachment-image');
+                const cloneAtt = tmplAtt.content.cloneNode(true);
+                const img = cloneAtt.querySelector('img');
                 
-                // Giải phóng bộ đệm Object URL tạm thời khi kết xuất ảnh hoàn tất để dọn dẹp RAM
+                img.src = att.cloudUrl || (att.data ? `data:${att.mimeType || 'image/jpeg'};base64,${att.data}` : '');
                 img.onload = () => {
-                    if (img.src.startsWith('blob:')) {
-                        URL.revokeObjectURL(img.src);
-                    }
+                    if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
                 };
-
                 img.onclick = () => {
                     const win = window.open();
                     win.document.write(`<img src="${img.src}" style="max-width:100%; max-height:100%; display:block; margin:auto;" />`);
                 };
-                imgWrapper.appendChild(img);
-                attContainer.appendChild(imgWrapper);
-            } else if (att.type === 'video') {
-                const vidWrapper = document.createElement('div');
-                vidWrapper.className = 'bubble-attachment-video';
-                const video = document.createElement('video');
-                video.src = att.cloudUrl || (att.data ? `data:${att.mimeType || 'video/mp4'};base64,${att.data}` : '');
-                video.controls = true;
-                video.playsInline = true;
 
-                // Giải phóng bộ đệm Object URL tạm thời khi nạp frame dữ liệu video đầu tiên
+                attContainer.appendChild(cloneAtt);
+            } else if (att.type === 'video') {
+                const tmplAtt = document.getElementById('tmpl-attachment-video');
+                const cloneAtt = tmplAtt.content.cloneNode(true);
+                const video = cloneAtt.querySelector('video');
+                
+                video.src = att.cloudUrl || (att.data ? `data:${att.mimeType || 'video/mp4'};base64,${att.data}` : '');
                 video.onloadeddata = () => {
-                    if (video.src.startsWith('blob:')) {
-                        URL.revokeObjectURL(video.src);
-                    }
+                    if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
                 };
 
-                vidWrapper.appendChild(video);
-                attContainer.appendChild(vidWrapper);
+                attContainer.appendChild(cloneAtt);
             } else if (att.type === 'text') {
-                const textWrapper = document.createElement('div');
-                textWrapper.className = 'bubble-attachment-text collapsed';
-                
-                const textHeader = document.createElement('div');
-                textHeader.className = 'attachment-text-header';
-                
-                // Lọc sạch tên tệp đính kèm để triệt tiêu lỗ hổng Stored XSS
-                const nameLabel = escapeHTML(att.name || window.getString('attached_code_file_default'));
-                textHeader.innerHTML = `${window.getString('attached_code_file', nameLabel)} <span class="toggle-indicator">▼</span>`;
-                
-                const textBody = document.createElement('pre');
-                textBody.className = 'attachment-text-body';
-                textBody.textContent = att.data || att.text || '';
+                const tmplAtt = document.getElementById('tmpl-attachment-text');
+                const cloneAtt = tmplAtt.content.cloneNode(true);
+                const textWrapper = cloneAtt.querySelector('.bubble-attachment-text');
+                const textHeader = cloneAtt.querySelector('.attachment-text-header');
+                const textBody = cloneAtt.querySelector('.attachment-text-body');
 
-                textWrapper.appendChild(textHeader);
-                textWrapper.appendChild(textBody);
+                const nameLabel = escapeHTML(att.name || window.getString('attachedCodeFileDefault'));
+                textHeader.innerHTML = `${window.getString('attachedCodeFile', nameLabel)} <span class="toggle-indicator">▼</span>`;
+                textBody.textContent = att.data || att.text || '';
                 addCopyButtons(textWrapper);
 
                 textHeader.onclick = (e) => {
                     e.stopPropagation();
                     textWrapper.classList.toggle('collapsed');
                     const indicator = textHeader.querySelector('.toggle-indicator');
-                    if (textWrapper.classList.contains('collapsed')) {
-                        indicator.textContent = '▼';
-                    } else {
-                        indicator.textContent = '▲';
-                    }
+                    indicator.textContent = textWrapper.classList.contains('collapsed') ? '▼' : '▲';
                 };
 
-                attContainer.appendChild(textWrapper);
+                attContainer.appendChild(cloneAtt);
             }
         });
-
-        wrapper.appendChild(attContainer);
     }
 
-    const metaRow = document.createElement('div');
-    metaRow.className = 'message-meta-row';
+    // Render các nút tương tác và thông tin thời gian (Meta actions & Timestamp)
+    const metaRow = wrapper.querySelector('.message-meta-row');
+    const actionsDiv = wrapper.querySelector('.message-actions');
 
     if (sender !== 'system' && index !== null) {
-        const actionsDiv = document.createElement('div');
-        actionsDiv.className = 'message-actions';
+        metaRow.style.display = 'flex';
 
-        const rerunBtn = document.createElement('button');
-        rerunBtn.className = 'turn-btn';
-        rerunBtn.innerHTML = '🔄 Rerun';
-        rerunBtn.addEventListener('click', (e) => {
+        metaRow.querySelector('.btn-rerun').onclick = (e) => {
             e.stopPropagation();
-            if (window.chatActions && window.chatActions.rerun) {
-                window.chatActions.rerun(index);
-            }
-        });
-
-        const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'turn-btn';
-        deleteBtn.innerHTML = '🗑️ Delete';
-        deleteBtn.addEventListener('click', (e) => {
+            if (window.chatActions?.rerun) window.chatActions.rerun(index);
+        };
+        metaRow.querySelector('.btn-delete').onclick = (e) => {
             e.stopPropagation();
-            if (window.chatActions && window.chatActions.delete) {
-                window.chatActions.delete(index);
-            }
-        });
-
-        const branchBtn = document.createElement('button');
-        branchBtn.className = 'turn-btn';
-        branchBtn.innerHTML = '🌿 Branch';
-        branchBtn.addEventListener('click', (e) => {
+            if (window.chatActions?.delete) window.chatActions.delete(index);
+        };
+        metaRow.querySelector('.btn-branch').onclick = (e) => {
             e.stopPropagation();
-            if (window.chatActions && window.chatActions.branch) {
-                window.chatActions.branch(index);
-            }
-        });
-
-        const editBtn = document.createElement('button');
-        editBtn.className = 'turn-btn';
-        editBtn.innerHTML = '✏️ Edit';
-        editBtn.addEventListener('click', (e) => {
+            if (window.chatActions?.branch) window.chatActions.branch(index);
+        };
+        metaRow.querySelector('.btn-edit').onclick = (e) => {
             e.stopPropagation();
             enableEditMode(wrapper, index, cleanMessage, sender);
-        });
-
-        actionsDiv.appendChild(rerunBtn);
-        actionsDiv.appendChild(deleteBtn);
-        actionsDiv.appendChild(branchBtn);
-        actionsDiv.appendChild(editBtn);
-        metaRow.appendChild(actionsDiv);
+        };
+    } else {
+        actionsDiv.remove();
     }
 
     if (timestamp) {
-        const time = document.createElement('span');
-        time.classList.add('time');
-        time.style.fontSize = '10px';
-        time.style.color = 'var(--text-muted)';
-        time.textContent = new Date(timestamp).toLocaleTimeString();
-        metaRow.appendChild(time);
+        metaRow.style.display = 'flex';
+        const timeSpan = metaRow.querySelector('.time');
+        timeSpan.textContent = new Date(timestamp).toLocaleTimeString();
+    } else {
+        metaRow.querySelector('.time').remove();
     }
 
-    if (metaRow.hasChildNodes()) {
-        wrapper.appendChild(metaRow);
+    // Nếu không có cả actions lẫn timestamp thì dọn dẹp metaRow
+    if (sender === 'system' && !timestamp) {
+        metaRow.remove();
     }
 
-    UIElements.chatWindow.appendChild(wrapper);
+    UIElements.chatWindow.appendChild(cloneMsg);
     return wrapper;
 }
 
@@ -439,7 +389,17 @@ function enableEditMode(messageWrapper, index, originalText, sender) {
         if (filename) {
             const res = await window.electronAPI.editTurn({ filename, index, newText });
             if (res.success) {
+                if (sender === 'bot') {
+                    textNode.innerHTML = markdownToHTML(newText);
+                    addCopyButtons(textNode);
+                } else {
+                    textNode.textContent = newText;
+                }
                 bubble.style.width = '';
+                textarea.remove();
+                editActionsContainer.remove();
+                textNode.style.display = 'block';
+
                 if (window.chatActions && window.chatActions.rerun) {
                     window.chatActions.rerun(index);
                 }

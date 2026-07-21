@@ -66,7 +66,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 document.getElementById('token-count').textContent = '0 tokens';
 
                 loadSessionToChat(res.filename);
-                addChatMessage('system', window.getString('new_session_started'));
+                addChatMessage('system', window.getString('newSessionStarted'));
             }
         });
     }

@@ -1,6 +1,7 @@
-const { spawn, execSync, exec } = require('child_process');
+const { spawn, exec, execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
 const { 
     PYTHON_PATH, 
     VENV_PATH, 
@@ -19,29 +20,41 @@ const CONFIG_CACHE_FILE = path.join(VENV_PATH, 'installed_config.txt');
 
 function log(msg) { console.log(`\x1b[36m[LAUNCHER]\x1b[0m ${msg}`); }
 
+/**
+ * Giải phóng cổng bất đồng bộ hoàn toàn (Non-blocking Port Clearance)
+ */
 function clearPort(port) {
-    try {
+    return new Promise((resolve) => {
         if (IS_WIN) {
-            const output = execSync(`netstat -ano | findstr :${port}`, { stdio: 'pipe' }).toString();
-            const lines = output.split('\n');
-            for (const line of lines) {
-                const parts = line.trim().split(/\s+/);
-                if (parts.length >= 5) {
-                    const pid = parts[parts.length - 1];
-                    if (parseInt(pid) > 0) {
-                        execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore' });
+            exec(`netstat -ano | findstr :${port}`, (err, stdout) => {
+                if (err || !stdout) return resolve();
+                const lines = stdout.split('\n');
+                const killPromises = [];
+                for (const line of lines) {
+                    const parts = line.trim().split(/\s+/);
+                    if (parts.length >= 5) {
+                        const pid = parts[parts.length - 1];
+                        if (parseInt(pid) > 0) {
+                            killPromises.push(new Promise((res) => {
+                                exec(`taskkill /F /PID ${pid}`, () => res());
+                            }));
+                        }
                     }
                 }
-            }
+                Promise.all(killPromises).then(() => resolve());
+            });
         } else {
-            try {
-                const pids = execSync(`lsof -t -i:${port}`, { stdio: 'pipe' }).toString().trim();
+            exec(`lsof -t -i:${port}`, (err, stdout) => {
+                if (err || !stdout) return resolve();
+                const pids = stdout.trim();
                 if (pids) {
-                    execSync(`kill -9 ${pids.replace(/\n/g, ' ')}`, { stdio: 'ignore' });
+                    exec(`kill -9 ${pids.replace(/\n/g, ' ')}`, () => resolve());
+                } else {
+                    resolve();
                 }
-            } catch (e) {}
+            });
         }
-    } catch (e) {}
+    });
 }
 
 function runCmd(cmd, args, cwd = ROOT_DIR, env = process.env) {
@@ -92,29 +105,92 @@ async function verifyNodeModules() {
     }
 }
 
+/**
+ * Xác thực thư viện Python nội dòng (Inline Validation) không ghi file tạm ổ đĩa
+ */
 async function verifyPythonLibs(pythonEnv) {
-    log("Verifying Python libraries...");
-    const checkScriptPath = path.join(ROOT_DIR, 'verify_libs_temp.py');
-    
-    const checkScript = `
-import sys
-try:
-    import torch, faster_whisper, piper, fastapi, uvicorn
-    sys.exit(0)
-except ImportError as e:
-    print(f"MISSING LIBRARY: {e}")
-    sys.exit(1)
-`;
-    fs.writeFileSync(checkScriptPath, checkScript);
-
+    log("Verifying Python libraries (inline check)...");
+    const checkScriptStr = "import sys; try: import torch, faster_whisper, piper, fastapi, uvicorn; sys.exit(0) except ImportError as e: print(e); sys.exit(1)";
     try {
-        await runCmd(PYTHON_PATH, [checkScriptPath], ROOT_DIR, pythonEnv);
-        fs.unlinkSync(checkScriptPath);
+        await runCmd(PYTHON_PATH, ["-c", checkScriptStr], ROOT_DIR, pythonEnv);
         return true;
     } catch (error) {
         log("Verification failed: Missing libraries.");
-        if (fs.existsSync(checkScriptPath)) fs.unlinkSync(checkScriptPath);
         return false;
+    }
+}
+
+async function verifyLive2dLibs() {
+    const downloadFile = (url, destPath) => {
+        return new Promise((resolve, reject) => {
+            const file = fs.createWriteStream(destPath);
+            https.get(url, (response) => {
+                if (response.statusCode === 301 || response.statusCode === 302) {
+                    downloadFile(response.headers.location, destPath).then(resolve).catch(reject);
+                    return;
+                }
+
+                if (response.statusCode !== 200) {
+                    reject(new Error(`Tải file thất bại. Mã trạng thái: ${response.statusCode}`));
+                    return;
+                }
+
+                response.pipe(file);
+                file.on('finish', () => {
+                    file.close();
+                    resolve();
+                });
+            }).on('error', (err) => {
+                fs.unlink(destPath, () => {});
+                reject(err);
+            });
+        });
+    }
+
+    const libs = [
+        {
+            filename: 'pixi.min.js',
+            url: 'https://cdn.jsdelivr.net/npm/pixi.js@7.4.2/dist/pixi.min.js'
+        },
+        {
+            filename: 'live2d.min.js',
+            url: 'https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js'
+        },
+        {
+            filename: 'live2dcubismcore.min.js',
+            url: 'https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js'
+        },
+        {
+            filename: 'index.min.js',
+            url: 'https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0-beta.2/dist/index.min.js'
+        },
+        {
+            filename: 'unsafe-eval.min.js',
+            url: 'https://cdn.jsdelivr.net/npm/@pixi/unsafe-eval@7/dist/unsafe-eval.min.js'
+        }
+    ];
+
+    try {
+        fs.existsSync('./ui/lib');
+        console.log('[Live2D] Đang kiểm tra các thư viện tĩnh tại ui/lib/...');
+
+        for (const lib of libs) {
+            const destPath = path.join('./ui/lib', lib.filename);
+            const exists = fs.existsSync(destPath);
+
+            if (!exists) {
+                console.log(`[Live2D] Thiếu file "${lib.filename}". Đang tự động tải về...`);
+                try {
+                    await downloadFile(lib.url, destPath);
+                    console.log(`[Live2D] Tải thành công: ${lib.filename}`);
+                } catch (downloadErr) {
+                    console.error(`[Live2D] Thất bại khi tải ${lib.filename}:`, downloadErr.message);
+                }
+            }
+        }
+        console.log('[Live2D] Hoàn thành kiểm tra thư viện Live2D.');
+    } catch (err) {
+        console.error('[Live2D] Gặp lỗi trong tiến trình khởi tạo thư mục:', err);
     }
 }
 
@@ -124,10 +200,12 @@ except ImportError as e:
     try {
         log("=== SYSTEM CHECK & LAUNCH ===");
 
-        // Dọn dẹp cổng trước khi khởi chạy để tránh xung đột hoặc kẹt cổng dịch vụ cũ
-        log("Checking and clearing ports 3001 and 5002...");
-        clearPort(3001);
-        clearPort(parseInt(SPEECH_DAEMON_PORT) || 5002);
+        // Dọn dẹp cổng bất đồng bộ trước khi khởi chạy để tránh xung đột
+        log("Checking and clearing ports 3001 and 5002 dynamically...");
+        await Promise.all([
+            clearPort(3001),
+            clearPort(parseInt(SPEECH_DAEMON_PORT) || 5002)
+        ]);
 
         // ─── KHỞI CHẠY MCP PROXY SONG SONG ĐỂ TỐI ƯU HÓA THỜI GIAN KHỞI ĐỘNG ───
         log("Starting MCP Proxy Server in parallel background process...");
@@ -150,6 +228,8 @@ except ImportError as e:
                 npm.on('close', code => code === 0 ? resolve() : reject(new Error('npm install failed')));
             });
         }
+
+        verifyLive2dLibs();
 
         if (!fs.existsSync(VENV_PATH)) {
             log("Creating Python Venv...");
@@ -235,7 +315,6 @@ hf_hub_download(repo_id="rhasspy/piper-voices", filename="en/en_US/amy/medium/en
 `;
             }
 
-            // Chuẩn hóa ký tự gạch chéo ngược thành gạch chéo xuôi để chống Path Escaping trong r"..." của Python trên Windows
             const safeSttPath = STT_MODEL_PATH.replace(/\\/g, '/');
             const safeTtsPath = TTS_PIPER_DIR.replace(/\\/g, '/');
 

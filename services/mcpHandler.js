@@ -31,7 +31,6 @@ class McpManager {
 
         log.info(`[MCP Manager] Connecting to MCP Proxy at ${this.proxyUrl}...`);
 
-        // Tách biệt cấu hình retry rải rác sang Constants tập trung [H]
         const maxRetries = constants.mcp?.initRetryAttempts || 40; 
         const intervalMs = constants.mcp?.initRetryIntervalMs || 500;
         let retries = 0;
@@ -39,7 +38,6 @@ class McpManager {
 
         while (retries < maxRetries) {
             try {
-                // Tích hợp AbortSignal.timeout phòng thủ chống nghẽn
                 const res = await fetch(`${this.proxyUrl}/tools`, { signal: AbortSignal.timeout(10000) });
                 if (res.ok) {
                     const data = await res.json();
@@ -80,7 +78,6 @@ class McpManager {
 
         if (serverId !== 'internal-companion-helper') {
             try {
-                // Tích hợp AbortSignal.timeout phòng thủ khi kiểm tra trạng thái máy chủ
                 const statusRes = await fetch(`${this.proxyUrl}/`, { signal: AbortSignal.timeout(5000) });
                 if (statusRes.ok) {
                     const statusData = await statusRes.json();
@@ -100,7 +97,6 @@ class McpManager {
         const timeoutMs = constants.mcp?.toolCallTimeoutMs || 30000;
 
         try {
-            // Tích hợp AbortSignal.timeout khi thực thi hành động gọi công cụ
             const res = await fetch(`${this.proxyUrl}/mcp?server=${serverId}`, {
                 method: 'POST',
                 headers: {

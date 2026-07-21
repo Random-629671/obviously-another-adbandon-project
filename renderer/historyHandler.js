@@ -4,17 +4,14 @@ export async function initHistory() {
     const sidebarHistoryList = document.getElementById('sidebar-history-list');
     if (!sidebarHistoryList) return;
 
-    sidebarHistoryList.innerHTML = `<div style="text-align: center; margin: 10px; color: #b9bbbe; font-size: 12px;">${window.getString('loading_past_chats')}</div>`;
-    
     const indexData = await window.electronAPI.getHistoryIndex();
-    sidebarHistoryList.innerHTML = '';
 
+    // 1. Quản lý sự kiện nút tạo thư mục duy nhất (Ngăn chặn Memory Leak)
     const createFolderBtn = document.getElementById('create-folder-button');
     const folderInput = document.getElementById('new-folder-input');
-    if (createFolderBtn && folderInput) {
-        createFolderBtn.replaceWith(createFolderBtn.cloneNode(true));
-        const newBtn = document.getElementById('create-folder-button');
-        newBtn.addEventListener('click', async () => {
+    if (createFolderBtn && folderInput && !createFolderBtn._hasListener) {
+        createFolderBtn._hasListener = true;
+        createFolderBtn.addEventListener('click', async () => {
             const name = folderInput.value.trim();
             if (name) {
                 if (!indexData.folders) indexData.folders = {};
@@ -26,46 +23,148 @@ export async function initHistory() {
         });
     }
 
+    // 2. DOM Reconciliation: Thu thập các node DOM hiện tại để tái sử dụng
+    const existingItems = new Map();
+    sidebarHistoryList.querySelectorAll('.sidebar-history-item').forEach(item => {
+        const filename = item.dataset.filename;
+        if (filename) {
+            existingItems.set(filename, item);
+        }
+    });
+
+    const existingFolders = new Map();
+    sidebarHistoryList.querySelectorAll('.history-folder').forEach(folder => {
+        const folderNameHeader = folder.querySelector('.folder-header span');
+        if (folderNameHeader) {
+            const folderName = folderNameHeader.textContent.replace('📁 ', '').trim();
+            existingFolders.set(folderName, folder);
+        }
+    });
+
+    const fragment = document.createDocumentFragment();
+    const renderedFiles = new Set();
+    const activeItemsInNewData = new Set();
+    const activeFoldersInNewData = new Set();
+
+    // 3. Xây dựng và đồng bộ các Thư mục
     for (const [folderName, files] of Object.entries(indexData.folders || {})) {
-        const folderDiv = document.createElement('div');
-        folderDiv.className = 'history-folder';
-        
-        const header = document.createElement('div');
-        header.className = 'folder-header';
-        
-        // Thay thế innerHTML bằng DOM API (textContent) để chống Stored XSS
-        const folderSpan = document.createElement('span');
-        folderSpan.textContent = `📁 ${folderName}`;
-        header.appendChild(folderSpan);
-        
-        const folderContent = document.createElement('div');
-        folderContent.className = 'folder-content';
+        activeFoldersInNewData.add(folderName);
+        let folderDiv = existingFolders.get(folderName);
+
+        if (!folderDiv) {
+            folderDiv = document.createElement('div');
+            folderDiv.className = 'history-folder';
+            
+            const header = document.createElement('div');
+            header.className = 'folder-header';
+            
+            const folderSpan = document.createElement('span');
+            folderSpan.textContent = `📁 ${folderName}`;
+            header.appendChild(folderSpan);
+            
+            const folderContent = document.createElement('div');
+            folderContent.className = 'folder-content';
+
+            header.addEventListener('click', (e) => {
+                if (e.target.tagName !== 'SELECT' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'INPUT') {
+                    folderDiv.classList.toggle('folder-collapsed');
+                }
+            });
+
+            folderDiv.appendChild(header);
+            folderDiv.appendChild(folderContent);
+        }
+
+        const folderContent = folderDiv.querySelector('.folder-content');
+        const folderFragment = document.createDocumentFragment();
 
         files.forEach(file => {
-            const item = createHistoryItem(file, indexData);
-            folderContent.appendChild(item);
+            if (renderedFiles.has(file)) return;
+            renderedFiles.add(file);
+            activeItemsInNewData.add(file);
+
+            let item = existingItems.get(file);
+            if (item) {
+                // Tái cấu trúc class active thời gian thực
+                if (window.currentActiveFilename === file) {
+                    item.classList.add('active');
+                } else {
+                    item.classList.remove('active');
+                }
+                // Đồng bộ tiêu đề session mới nếu có thay đổi
+                const displayName = indexData.titles && indexData.titles[file] 
+                    ? indexData.titles[file] 
+                    : file.replace('.json', '');
+                const titleSpan = item.querySelector('.sidebar-history-title');
+                if (titleSpan && titleSpan.textContent !== displayName) {
+                    titleSpan.textContent = displayName;
+                }
+            } else {
+                item = createHistoryItem(file, indexData);
+            }
+            folderFragment.appendChild(item);
         });
 
-        header.addEventListener('click', (e) => {
-            if (e.target.tagName !== 'SELECT' && e.target.tagName !== 'BUTTON') {
-                folderDiv.classList.toggle('folder-collapsed');
+        // Loại bỏ các phần tử con cũ không còn trong folder
+        Array.from(folderContent.children).forEach(child => {
+            const filename = child.dataset.filename;
+            if (filename && !files.includes(filename)) {
+                child.remove();
             }
         });
 
-        folderDiv.appendChild(header);
-        folderDiv.appendChild(folderContent);
-        sidebarHistoryList.appendChild(folderDiv);
+        folderContent.appendChild(folderFragment);
+        fragment.appendChild(folderDiv);
     }
 
+    // 4. Xây dựng và đồng bộ các Session nằm ở Root
     indexData.root.forEach(file => {
-        const item = createHistoryItem(file, indexData);
-        sidebarHistoryList.appendChild(item);
+        if (renderedFiles.has(file)) return;
+        renderedFiles.add(file);
+        activeItemsInNewData.add(file);
+
+        let item = existingItems.get(file);
+        if (item) {
+            if (window.currentActiveFilename === file) {
+                item.classList.add('active');
+            } else {
+                item.classList.remove('active');
+            }
+            const displayName = indexData.titles && indexData.titles[file] 
+                ? indexData.titles[file] 
+                : file.replace('.json', '');
+            const titleSpan = item.querySelector('.sidebar-history-title');
+            if (titleSpan && titleSpan.textContent !== displayName) {
+                titleSpan.textContent = displayName;
+            }
+        } else {
+            item = createHistoryItem(file, indexData);
+        }
+        fragment.appendChild(item);
     });
+
+    // 5. Cưỡng chế thu hồi và xóa bỏ các node DOM mồ côi (Prevent Memory Leak)
+    existingItems.forEach((item, filename) => {
+        if (!activeItemsInNewData.has(filename)) {
+            item.remove();
+        }
+    });
+
+    existingFolders.forEach((folder, folderName) => {
+        if (!activeFoldersInNewData.has(folderName)) {
+            folder.remove();
+        }
+    });
+
+    sidebarHistoryList.innerHTML = '';
+    sidebarHistoryList.appendChild(fragment);
 }
 
 function createHistoryItem(sessionFile, indexData) {
-    const item = document.createElement('div');
-    item.className = 'sidebar-history-item';
+    const tmpl = document.getElementById('tmpl-history-item');
+    const clone = tmpl.content.cloneNode(true);
+    const item = clone.querySelector('.sidebar-history-item');
+
     item.dataset.filename = sessionFile;
 
     if (window.currentActiveFilename === sessionFile) {
@@ -76,33 +175,66 @@ function createHistoryItem(sessionFile, indexData) {
         ? indexData.titles[sessionFile] 
         : sessionFile.replace('.json', '');
 
-    const title = document.createElement('span');
-    title.className = 'sidebar-history-title';
+    const title = item.querySelector('.sidebar-history-title');
     title.textContent = displayName;
 
-    const actions = document.createElement('div');
-    actions.className = 'item-actions';
+    const renameBtn = item.querySelector('.btn-rename');
+    const deleteBtn = item.querySelector('.btn-delete');
+    const moveSelect = item.querySelector('.move-select');
 
-    const renameBtn = document.createElement('button');
-    renameBtn.className = 'action-btn';
-    renameBtn.innerHTML = '✏️';
     renameBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const newName = prompt(window.getString('prompt_new_title'), displayName);
-        if (newName && newName.trim() !== displayName) {
-            const res = await window.electronAPI.renameHistorySession(sessionFile, newName.trim());
-            if (res.success) {
-                initHistory();
+        
+        if (item.classList.contains('editing-title')) return;
+        item.classList.add('editing-title');
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'rename-input';
+        input.value = displayName;
+        
+        title.style.display = 'none';
+        item.insertBefore(input, item.querySelector('.item-actions'));
+        input.focus();
+        input.select();
+
+        const saveRename = async () => {
+            const newName = input.value.trim();
+            if (newName && newName !== displayName) {
+                const res = await window.electronAPI.renameHistorySession(sessionFile, newName);
+                if (res.success) {
+                    displayName = newName;
+                    title.textContent = newName;
+                }
             }
-        }
+            input.remove();
+            title.style.display = '';
+            item.classList.remove('editing-title');
+            initHistory();
+        };
+
+        input.addEventListener('keydown', async (evt) => {
+            if (evt.key === 'Enter') {
+                evt.preventDefault();
+                await saveRename();
+            } else if (evt.key === 'Escape') {
+                evt.preventDefault();
+                input.remove();
+                title.style.display = '';
+                item.classList.remove('editing-title');
+            }
+        });
+
+        input.addEventListener('blur', async () => {
+            await saveRename();
+        });
+        
+        input.addEventListener('click', (evt) => evt.stopPropagation());
     });
 
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'action-btn';
-    deleteBtn.innerHTML = '🗑️';
     deleteBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        if (confirm(window.getString('confirm_delete_chat'))) {
+        if (confirm(window.getString('confirmDeleteChat'))) {
             const res = await window.electronAPI.deleteHistorySession(sessionFile);
             if (res.success) {
                 initHistory();
@@ -110,10 +242,7 @@ function createHistoryItem(sessionFile, indexData) {
         }
     });
 
-    const moveSelect = document.createElement('select');
-    moveSelect.className = 'action-btn';
-    moveSelect.style.width = '30px';
-    moveSelect.innerHTML = `<option value="">${window.getString('move_option')}</option><option value="root">${window.getString('root_option')}</option>`;
+    moveSelect.innerHTML = `<option value="">${window.getString('moveOption')}</option><option value="root">${window.getString('rootOption')}</option>`;
     Object.keys(indexData.folders || {}).forEach(f => {
         moveSelect.innerHTML += `<option value="${f}">${f}</option>`;
     });
@@ -138,13 +267,6 @@ function createHistoryItem(sessionFile, indexData) {
         await window.electronAPI.saveHistoryIndex(indexData);
         initHistory();
     });
-
-    actions.appendChild(renameBtn);
-    actions.appendChild(deleteBtn);
-    actions.appendChild(moveSelect);
-
-    item.appendChild(title);
-    item.appendChild(actions);
 
     item.addEventListener('click', () => {
         document.querySelectorAll('.sidebar-history-item').forEach(el => el.classList.remove('active'));

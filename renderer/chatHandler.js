@@ -82,31 +82,31 @@ function updateAttachmentPreview() {
     }
 
     previewContainer.style.display = 'flex';
+    const tmplChip = document.getElementById('tmpl-preview-chip');
+
     attachedFiles.forEach((file, index) => {
-        const chip = document.createElement('div');
-        chip.className = 'preview-chip';
+        const clone = tmplChip.content.cloneNode(true);
+        const chip = clone.querySelector('.preview-chip');
 
         if (file.type === 'image') {
             const img = document.createElement('img');
             img.src = file.previewUrl; 
-            chip.appendChild(img);
+            chip.insertBefore(img, chip.firstChild);
         } else if (file.type === 'video') { 
             const video = document.createElement('video');
             video.src = file.previewUrl; 
             video.muted = true;
             video.playsInline = true;
             video.autoplay = false;
-            chip.appendChild(video);
+            chip.insertBefore(video, chip.firstChild);
         } else {
             const label = document.createElement('div');
             label.className = 'file-label';
             label.textContent = `📄 ${file.name}`;
-            chip.appendChild(label);
+            chip.insertBefore(label, chip.firstChild);
         }
 
-        const closeBtn = document.createElement('button');
-        closeBtn.className = 'remove-chip-btn';
-        closeBtn.innerHTML = '×';
+        const closeBtn = chip.querySelector('.remove-chip-btn');
         closeBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             if (file.previewUrl) {
@@ -116,22 +116,16 @@ function updateAttachmentPreview() {
             updateAttachmentPreview();
         });
 
-        chip.appendChild(closeBtn);
-        previewContainer.appendChild(chip);
+        previewContainer.appendChild(clone);
     });
 }
 
 async function handleFileAttachment(file) {
     const ext = file.name.split('.').pop().toLowerCase();
     
-    const imageExtensions = window.projectConstants?.extensions?.image;
-    const videoExtensions = window.projectConstants?.extensions?.video;
-    const textExtensions = window.projectConstants?.extensions?.text;
-
-    if (!imageExtensions || !videoExtensions || !textExtensions) {
-        console.debug("[chatHandler.js] Centralized file extension arrays are missing.");
-        return;
-    }
+    const imageExtensions = window.projectConstants?.extensions?.image || ['png', 'jpg', 'jpeg', 'gif', 'webp'];
+    const videoExtensions = window.projectConstants?.extensions?.video || ['mp4', 'mov', 'avi', 'mkv', 'webm'];
+    const textExtensions = window.projectConstants?.extensions?.text || ['txt', 'js', 'py', 'java', 'cpp', 'h', 'css', 'html', 'json', 'md', 'ts', 'sh', 'sql'];
 
     const isImage = file.type.startsWith('image/') || imageExtensions.includes(ext);
     const isVideo = file.type.startsWith('video/') || videoExtensions.includes(ext);
@@ -164,7 +158,7 @@ async function handleFileAttachment(file) {
             previewUrl: null
         });
     } else {
-        alert(window.getString('unsupported_file', file.name));
+        alert(window.getString('unsupportedFile', file.name));
     }
 }
 
@@ -230,6 +224,7 @@ function typeMessage(text, isFirstSegment) {
 
         const words = text.split(/(\s+)/);
         let wordIndex = 0;
+        let lastRenderTime = 0;
 
         function type() {
             if (window.currentTypeSessionId !== expectedSessionId) {
@@ -244,11 +239,24 @@ function typeMessage(text, isFirstSegment) {
                 const currentWord = words[wordIndex - 1];
                 const isWhitespace = currentWord.trim() === "";
                 
-                if (isWhitespace || wordIndex === words.length || wordIndex % 3 === 0) {
+                const now = Date.now();
+                const isLastWord = wordIndex === words.length;
+                
+                if (isLastWord || (now - lastRenderTime > 100)) {
                     activeMsgText.innerHTML = markdownToHTML(wrappingbubble._accumulatedText);
+                    lastRenderTime = now;
+                } else {
+                    activeMsgText.textContent = wrappingbubble._accumulatedText;
+                    activeMsgText.style.whiteSpace = 'pre-wrap';
                 }
                 
-                UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+                const chatWindow = UIElements.chatWindow;
+                if (chatWindow) {
+                    const isNearBottom = chatWindow.scrollHeight - chatWindow.scrollTop - chatWindow.clientHeight < 150;
+                    if (isNearBottom) {
+                        chatWindow.scrollTop = chatWindow.scrollHeight;
+                    }
+                }
                 
                 const wordDelay = isWhitespace ? (whitespaceDelay || 5) : (typeSpeed || 16) * (multiplier || 1.2);
                 setTimeout(type, wordDelay);
@@ -404,7 +412,13 @@ function requestStreamRender() {
             thoughtContent.innerHTML = markdownToHTML(streamingBubble._accumulatedThoughts);
         }
         
-        UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+        const chatWindow = UIElements.chatWindow;
+        if (chatWindow) {
+            const isNearBottom = chatWindow.scrollHeight - chatWindow.scrollTop - chatWindow.clientHeight < 150;
+            if (isNearBottom) {
+                chatWindow.scrollTop = chatWindow.scrollHeight;
+            }
+        }
     }, renderDelay);
 }
 
@@ -471,7 +485,7 @@ function handleStreamingChunk(seg) {
             
             const thoughtHeader = document.createElement('div');
             thoughtHeader.className = 'thought-header';
-            thoughtHeader.textContent = window.getString('thinking_process');
+            thoughtHeader.textContent = window.getString('thinkingProcess');
             
             thoughtContent = document.createElement('div');
             thoughtContent.className = 'thought-content';
@@ -535,7 +549,7 @@ function playAudio(audioPath) {
 }
 
 async function loadChatHistory() {
-    UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${window.getString('loading_history')}</div>`;
+    UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${window.getString('loadingHistory')}</div>`;
     await initHistory();
     
     const firstItem = document.querySelector('.sidebar-history-item');
@@ -572,12 +586,12 @@ export async function loadSessionToChat(filename) {
 
     window.currentActiveFilename = filename;
 
-    UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${window.getString('loading_session')}</div>`;
+    UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${window.getString('loadingSession')}</div>`;
     const sessionData = await window.electronAPI.loadHistorySession(filename);
     UIElements.chatWindow.innerHTML = '';
     
     if (!sessionData || !sessionData.turns) {
-        addChatMessage('system', window.getString('empty_session'));
+        addChatMessage('system', window.getString('emptySession'));
         return;
     }
 
@@ -594,7 +608,7 @@ export async function loadSessionToChat(filename) {
     let lastDateStr = "";
 
     sessionData.turns.forEach((turn, index) => {
-        let textToDisplay = turn.text;
+        let textToDisplay = turn.text || "";
         let currentThoughts = turn.isThought ? turn.text : "";
 
         const turnDate = new Date(turn.createTime).toLocaleDateString();
@@ -603,6 +617,14 @@ export async function loadSessionToChat(filename) {
                 addDateSeparator(turnDate);
             }
             lastDateStr = turnDate;
+        }
+
+        if (!turn.isThought && typeof textToDisplay === 'string' && textToDisplay.includes('<think>')) {
+            const thinkRegex = /<think>([\s\S]*?)<\/think>/gi;
+            textToDisplay = textToDisplay.replace(thinkRegex, (match, p1) => {
+                thoughtsBuffer += p1.trim() + "\n";
+                return "";
+            }).trim();
         }
 
         if (!turn.isThought && typeof textToDisplay === 'string' && textToDisplay.trim().startsWith('{')) {
@@ -656,7 +678,8 @@ export async function loadSessionToChat(filename) {
             turnAttachments,
             null, 
             turn.toolCalls,
-            turn.toolResult
+            turn.toolResult,
+            turn.metadata // [CẬP NHẬT] Chuyển tiếp metadata cho hàm kết xuất UI
         );
         thoughtsBuffer = "";
     });
@@ -752,7 +775,7 @@ export async function initChat() {
         delete: async (index) => {
             const filename = window.currentActiveFilename;
             if (!filename) return;
-            if (confirm(window.getString('confirm_delete_turn'))) {
+            if (confirm(window.getString('confirmDeleteTurn'))) {
                 const res = await window.electronAPI.deleteTurn({ filename, index });
                 if (res.success) {
                     loadSessionToChat(filename);
@@ -781,7 +804,7 @@ export async function initChat() {
                 wrappingbubble = null;
             }
             
-            alert(window.getString('system_error', message));
+            alert(window.getString('systemError', message));
             addChatMessage('bot', `[ERROR] ${message}`);
             return;
         }

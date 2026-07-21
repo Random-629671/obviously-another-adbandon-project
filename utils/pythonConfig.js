@@ -23,7 +23,7 @@ const TTS_PIPER_MODEL = path.join(
     'en_US-amy-medium.onnx'
 );
 
-const IS_PACKAGED = !(process.defaultApp || /node_modules[\\/]electron[\\/]/.test(process.execPath));
+const IS_PACKAGED = process.versions.electron !== undefined;
 
 const ELECTRON_DIST = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist');
 const ELECTRON_PATH = IS_PACKAGED 

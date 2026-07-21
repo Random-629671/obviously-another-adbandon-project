@@ -22,12 +22,16 @@ function sanitizeLogData(val, visited = new Set()) {
     if (val instanceof Error) return val; 
     
     const threshold = 500;
+    const maxStringLength = 1000; // Giới hạn chiều dài ký tự tối đa của chuỗi nội dung khi log
 
     if (typeof val === 'string') {
         if (val.length > threshold && !val.includes(' ')) {
             if (val.startsWith('data:') || /^[A-Za-z0-9+/=]+$/.test(val.substring(0, 100))) {
                 return `[Base64 Data Truncated, Length: ${val.length}]`;
             }
+        }
+        if (val.length > maxStringLength) {
+            return val.substring(0, maxStringLength) + `... [Truncated, original length: ${val.length}]`;
         }
         return val;
     }
@@ -39,6 +43,13 @@ function sanitizeLogData(val, visited = new Set()) {
         visited.add(val);
 
         if (Array.isArray(val)) {
+            const maxElements = 15; // Giới hạn số lượng phần tử tối đa ghi nhận trong mảng
+            if (val.length > maxElements) {
+                const cleanedArr = val.slice(0, maxElements).map(item => sanitizeLogData(item, visited));
+                cleanedArr.push(`... [and ${val.length - maxElements} more elements truncated]`);
+                visited.delete(val);
+                return cleanedArr;
+            }
             const cleanedArr = val.map(item => sanitizeLogData(item, visited));
             visited.delete(val);
             return cleanedArr;
@@ -47,8 +58,13 @@ function sanitizeLogData(val, visited = new Set()) {
         const copy = {};
         for (const key in val) {
             if (Object.prototype.hasOwnProperty.call(val, key)) {
-                if (key === 'data' && typeof val[key] === 'string' && val[key].length > threshold) {
-                    copy[key] = `[Base64 Data Truncated, Length: ${val[key].length}]`;
+                // Rút gọn các thuộc tính chứa payload text/base64 dung lượng lớn trong object
+                if ((key === 'data' || key === 'text' || key === 'content' || key === 'systemInstruction') && typeof val[key] === 'string' && val[key].length > threshold) {
+                    if (val[key].length > threshold && !val[key].includes(' ')) {
+                        copy[key] = `[Base64 Data Truncated, Length: ${val[key].length}]`;
+                    } else {
+                        copy[key] = val[key].substring(0, maxStringLength) + `... [Text Truncated, Length: ${val[key].length}]`;
+                    }
                 } else {
                     copy[key] = sanitizeLogData(val[key], visited);
                 }

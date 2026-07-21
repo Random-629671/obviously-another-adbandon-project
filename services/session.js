@@ -9,7 +9,8 @@ class Session {
         this.turns = [];
         this.filename = filename; // Lưu vết tên file tương ứng của session
         
-        // Khởi tạo hàng đợi ghi tuần tự chống Race Condition
+        // Trì hoãn ghi đĩa (Debounced Flush) nhằm tiết kiệm I/O đĩa cứng tối ưu
+        this.flushTimeout = null;
         this.writeQueue = Promise.resolve();
         
         this.isInited = this.init(filename);
@@ -24,30 +25,64 @@ class Session {
         }
     }
 
-    async addTurn(role, text, isThought = false, attachments = [], toolCalls = null, toolResult = null) {
+    async addTurn(role, text, isThought = false, attachments = [], toolCalls = null, toolResult = null, metadata = null) {
         await this.isInited;
 
         const turn = {
             attachments, text, role, createTime: new Date().toISOString(), isThought
         };
 
-        // Lưu thông tin gọi/kết quả hàm native trực tiếp vào lượt hội thoại lịch sử
         if (toolCalls) turn.toolCalls = toolCalls;
         if (toolResult) turn.toolResult = toolResult;
+        if (metadata) turn.metadata = metadata; // Ghi nhận metadata tùy chỉnh của Swarm / Agent
 
         this.turns.push(turn);
         
-        // Đẩy tiến trình ghi tệp vào hàng đợi tuần tự
-        this.writeQueue = this.writeQueue.then(async () => {
-            try {
-                await fileManager.appendTurnToSession(this.sessionId, turn);
-            } catch (e) {
-                log.alert("Error adding turn to session:", e);
+        // Trì hoãn ghi đĩa (Debounce) để gom cụm các lượt ghi liên tiếp trong 1.5s
+        if (this.flushTimeout) {
+            clearTimeout(this.flushTimeout);
+        }
+
+        this.flushTimeout = setTimeout(() => {
+            this.writeQueue = this.writeQueue.then(async () => {
+                try {
+                    const sessionFile = this.filename || `${this.sessionId}.json`;
+                    const sessionData = await fileManager.readHistorySession(sessionFile);
+                    if (sessionData) {
+                        sessionData.turns = this.turns;
+                        await fileManager.writeHistorySession(sessionFile, sessionData);
+                        log.info(`[Session] Debounced disk flush completed for: ${sessionFile}`);
+                    } else {
+                        await fileManager.appendTurnToSession(this.sessionId, turn);
+                    }
+                } catch (e) {
+                    log.alert("Error flusing debounced session turns to disk:", e);
+                }
+            });
+        }, 1500);
+    }
+
+    /**
+     * Đồng bộ khẩn cấp lập tức (Emergency Immediate Flush)
+     * Ngăn chặn hoàn toàn việc mất mát dữ liệu turns khi tắt ứng dụng hoặc kết thúc session
+     */
+    async flushImmediately() {
+        if (this.flushTimeout) {
+            clearTimeout(this.flushTimeout);
+            this.flushTimeout = null;
+        }
+        await this.isInited;
+        try {
+            const sessionFile = this.filename || `${this.sessionId}.json`;
+            const sessionData = await fileManager.readHistorySession(sessionFile);
+            if (sessionData) {
+                sessionData.turns = this.turns;
+                await fileManager.writeHistorySession(sessionFile, sessionData);
+                log.info(`[Session] Emergency immediate disk flush completed for: ${sessionFile}`);
             }
-        });
-        
-        // Đợi tiến trình ghi hiện tại hoàn tất trước khi kết thúc hàm
-        await this.writeQueue;
+        } catch (e) {
+            log.alert("[Session] Emergency immediate flush failed:", e);
+        }
     }
 
     getTurns() {
@@ -59,6 +94,7 @@ class Session {
     }
 
     async endSession() {
+        await this.flushImmediately();
         log.info(`Session ${this.sessionId} ended.`);
     }
 }

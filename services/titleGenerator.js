@@ -21,41 +21,43 @@ async function generateAutoTitle(userText, botText, currentApiInstance = null) {
 
     log.debug(`generateAutoTitle invoking auto-title using: ${titleConf.provider} [${titleConf.model}]`);
     try {
-        let titleApi;
+        // TỐI ƯU HÓA: Tái sử dụng trực tiếp kết nối API Provider đang hoạt động để tránh lãng phí RAM tạo mới
+        let titleApi = currentApiInstance;
         
-        // Tạo một cloned config và cloned state riêng biệt nhằm loại bỏ hoàn toàn Race Condition 
-        // khi can thiệp trực tiếp vào thuộc tính state.config.chatMode dùng chung.
-        const clonedConfig = { ...state.config, chatMode: constants.defaults?.chatMode || "normal" };
-        const clonedState = { ...state, config: clonedConfig };
+        if (!titleApi) {
+            log.info("[Title Generator] Dedicated API Instance missing. Creating fallback clone instance.");
+            const clonedConfig = { ...state.config, chatMode: constants.defaults?.chatMode || "normal" };
+            const clonedState = { ...state, config: clonedConfig };
 
-        switch (titleConf.provider) {
-            case "gemini":
-                const GeminiProvider = require('./apis/gemini.js');
-                titleApi = new GeminiProvider();
-                break;
-            case "openai":
-                const OpenAIProvider = require('./apis/openai.js');
-                titleApi = new OpenAIProvider();
-                break;
-            case "nvidia":
-                const NvidiaProvider = require('./apis/nvidia.js');
-                titleApi = new NvidiaProvider();
-                break;
-            default:
-                if (state.config.provider === "gemini") {
+            switch (titleConf.provider) {
+                case "gemini":
                     const GeminiProvider = require('./apis/gemini.js');
                     titleApi = new GeminiProvider();
-                } else if (state.config.provider === "openai") {
+                    break;
+                case "openai":
                     const OpenAIProvider = require('./apis/openai.js');
                     titleApi = new OpenAIProvider();
-                } else {
+                    break;
+                case "nvidia":
                     const NvidiaProvider = require('./apis/nvidia.js');
                     titleApi = new NvidiaProvider();
-                }
-        }
+                    break;
+                default:
+                    if (state.config.provider === "gemini") {
+                        const GeminiProvider = require('./apis/gemini.js');
+                        titleApi = new GeminiProvider();
+                    } else if (state.config.provider === "openai") {
+                        const OpenAIProvider = require('./apis/openai.js');
+                        titleApi = new OpenAIProvider();
+                    } else {
+                        const NvidiaProvider = require('./apis/nvidia.js');
+                        titleApi = new NvidiaProvider();
+                    }
+            }
 
-        if (titleApi) {
-            await titleApi.init(clonedConfig, clonedState, []);
+            if (titleApi) {
+                await titleApi.init(clonedConfig, clonedState, []);
+            }
         }
 
         if (!titleApi) {
@@ -82,8 +84,6 @@ Title:`
             }
         ];
 
-        // titleApi đã được init với clonedConfig có chatMode cố định là "normal",
-        // đảm bảo không ảnh hưởng đến luồng hoạt động chính của bot.
         const response = await titleApi.sendMessage(payload, []);
 
         let title = "";

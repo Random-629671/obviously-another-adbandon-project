@@ -9,10 +9,6 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 import uvicorn
 
-# Thư viện tải và suy luận mô hình
-from faster_whisper import WhisperModel
-from piper import PiperVoice
-
 app = FastAPI(title="Companion Bot Speech Daemon")
 
 # Sử dụng RLock để hỗ trợ khóa re-entrant tránh bế tắc (deadlock) khi nạp/gọi suy luận đồng thời
@@ -41,6 +37,10 @@ def load_stt_model(model_dir: str):
         if stt_model_instance is None or stt_model_path_cached != model_dir:
             if not os.path.exists(model_dir):
                 raise FileNotFoundError(f"STT model directory not found: {model_dir}")
+            
+            # Lazy import khi thực sự nạp mô hình để Speech Server khởi tạo ngay lập tức
+            from faster_whisper import WhisperModel
+
             device = "cuda" if torch.cuda.is_available() else "cpu"
             compute_type = "float16" if device == "cuda" else "int8"
             print(f"[SPEECH SERVER] Loading WhisperModel from {model_dir} on device {device} ({compute_type})...")
@@ -54,6 +54,10 @@ def load_tts_model(model_path: str):
         if tts_model_instance is None or tts_model_path_cached != model_path:
             if not os.path.exists(model_path):
                 raise FileNotFoundError(f"TTS model file not found: {model_path}")
+            
+            # Lazy import khi thực sự cần tổng hợp tệp phát âm giọng nói
+            from piper import PiperVoice
+
             use_cuda = torch.cuda.is_available()
             print(f"[SPEECH SERVER] Loading PiperVoice from {model_path} (use_cuda={use_cuda})...")
             tts_model_instance = PiperVoice.load(model_path=model_path, use_cuda=use_cuda)
@@ -73,7 +77,6 @@ def transcribe(req: TranscribeRequest):
     if not os.path.exists(req.file_path):
         raise HTTPException(status_code=400, detail=f"Audio file not found: {req.file_path}")
     try:
-        # Bọc stt_lock đồng bộ hóa toàn bộ tiến trình nạp và suy luận STT
         with stt_lock:
             model = load_stt_model(req.model_dir)
             segments, info = model.transcribe(req.file_path, beam_size=5)
@@ -102,7 +105,6 @@ def synthesize(req: SynthesizeRequest):
 
         os.makedirs(os.path.dirname(resolved_output), exist_ok=True)
         if req.model_type == "piper":
-            # Bọc tts_lock đồng bộ hóa toàn bộ tiến trình nạp và tổng hợp TTS
             with tts_lock:
                 voice = load_tts_model(req.model_dir)
                 with wave.open(resolved_output, "wb") as wf:

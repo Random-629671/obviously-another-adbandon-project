@@ -8,6 +8,7 @@ const path = require('path');
 const log = require('../utils/logger.js');
 
 const AGENTS_DIR = path.join(__dirname, '../data/prompt/agents');
+const SKILLS_DIR = path.join(AGENTS_DIR, 'skills');
 
 const DEFAULT_AGENTS = {
     coder: {
@@ -30,6 +31,7 @@ const DEFAULT_AGENTS = {
 async function ensureDefaultAgents() {
     try {
         await fs.ensureDir(AGENTS_DIR);
+        await fs.ensureDir(SKILLS_DIR);
         for (const [key, defaultAgent] of Object.entries(DEFAULT_AGENTS)) {
             const agentPath = path.join(AGENTS_DIR, `${key}.json`);
             if (!(await fs.pathExists(agentPath))) {
@@ -55,7 +57,26 @@ async function getAgent(agentKey) {
     return DEFAULT_AGENTS[agentKey];
 }
 
+async function getAgentSystemPrompt(agentKey) {
+    const agent = await getAgent(agentKey);
+    let systemPrompt = agent.systemPrompt || "";
+    
+    // Thử nạp skill từ file markdown độc lập (nếu tồn tại trong data/prompt/agents/skills/<agentKey>.md)
+    try {
+        const skillPath = path.join(SKILLS_DIR, `${agentKey}.md`);
+        if (await fs.pathExists(skillPath)) {
+            const skillContent = await fs.readFile(skillPath, 'utf8');
+            systemPrompt += `\n\n--- AGENT SKILLS & KNOWLEDGE ---\n${skillContent}`;
+            log.info(`[AgentManager] Đã nạp thành công bộ kỹ năng (skill) từ file Markdown cho đặc vụ '${agentKey}'.`);
+        }
+    } catch (err) {
+        log.warn(`[AgentManager] Không thể nạp file skill của đặc vụ '${agentKey}': ${err.message}`);
+    }
+    return systemPrompt;
+}
+
 module.exports = {
     getAgent,
+    getAgentSystemPrompt,
     ensureDefaultAgents
 };

@@ -4,12 +4,19 @@
     <meta charset="UTF-8">
     <title>Personal AI Companion</title>
     <!-- Thiết lập CSP nghiêm ngặt bảo vệ Main/Renderer và ngăn ngừa các lỗ hổng tiêm nhiễm script ngoài -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' http://localhost:* ws://localhost:*;">
+    <meta http-equiv="Content-Security-Policy" content="
+        default-src 'self';
+        script-src 'self' 'unsafe-inline';
+        style-src 'self' 'unsafe-inline';
+        img-src 'self' data: blob: https://drive.google.com https://dl.dropboxusercontent.com https://cdn.jsdelivr.net;
+        media-src 'self' data: blob: https://drive.google.com https://dl.dropboxusercontent.com https://cdn.jsdelivr.net;
+        connect-src 'self' http://localhost:* ws://localhost:* https://cdn.jsdelivr.net;
+    ">
     <link rel="stylesheet" href="style.css">
-    <!-- Nạp tài nguyên SDK từ các file thư viện cục bộ phục vụ chế độ Offline -->
     <script src="lib/live2dcubismcore.min.js"></script>
     <script src="lib/live2d.min.js"></script>
     <script src="lib/pixi.min.js"></script>
+    <script src="lib/unsafe-eval.min.js"></script>
     <script src="lib/index.min.js"></script>
 </head>
 <body>
@@ -146,9 +153,84 @@
         <div class="live2d-toolbar">
             <span id="live2d-drag-handle">✥ Companion Avatar</span>
             <button id="live2d-toggle-btn">➖</button>
+            <button id="live2d-close-btn" class="action-btn" title="Close Live2D">❌</button>
         </div>
         <canvas id="live2d-canvas"></canvas>
     </div>
+
+    <!-- HTML TEMPLATES FOR DYNAMIC DOM GENERATION (Prevents Memory Leaks and Layout Thrashing) -->
+    <template id="tmpl-chat-message">
+        <div class="message">
+            <div class="swarm-agent-badge" style="display: none; font-size: 10px; font-weight: bold; color: var(--accent-primary, #5865f2); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; padding: 2px 6px; border-radius: 4px; background: rgba(88, 101, 242, 0.1); display: inline-block;"></div>
+            <div class="thought-container" style="display: none;">
+                <div class="thought-header"></div>
+                <div class="thought-content"></div>
+            </div>
+            <div class="chat-bubble">
+                <div class="message-text"></div>
+            </div>
+            <div class="chat-bubble-attachments" style="display: none;"></div>
+            <div class="message-meta-row" style="display: none;">
+                <div class="message-actions">
+                    <button class="turn-btn btn-rerun">🔄 Rerun</button>
+                    <button class="turn-btn btn-delete">🗑️ Delete</button>
+                    <button class="turn-btn btn-branch">🌿 Branch</button>
+                    <button class="turn-btn btn-edit">✏️ Edit</button>
+                </div>
+                <span class="time" style="font-size: 10px; color: var(--text-muted);"></span>
+            </div>
+        </div>
+    </template>
+
+    <template id="tmpl-mcp-container">
+        <div class="mcp-container">
+            <div class="mcp-header"></div>
+            <div class="mcp-content"></div>
+        </div>
+    </template>
+
+    <template id="tmpl-mcp-result-preview">
+        <div class="mcp-result-preview">
+            <div class="mcp-preview-header"></div>
+            <div class="mcp-preview-body"></div>
+        </div>
+    </template>
+
+    <template id="tmpl-preview-chip">
+        <div class="preview-chip">
+            <button class="remove-chip-btn">&times;</button>
+        </div>
+    </template>
+
+    <template id="tmpl-history-item">
+        <div class="sidebar-history-item">
+            <span class="sidebar-history-title"></span>
+            <div class="item-actions">
+                <button class="action-btn btn-rename">✏️</button>
+                <button class="action-btn btn-delete">🗑️</button>
+                <select class="action-btn move-select" style="width: 30px;"></select>
+            </div>
+        </div>
+    </template>
+
+    <template id="tmpl-attachment-image">
+        <div class="bubble-attachment-image">
+            <img style="cursor: pointer; max-width: 100%; display: block;">
+        </div>
+    </template>
+
+    <template id="tmpl-attachment-video">
+        <div class="bubble-attachment-video">
+            <video controls playsinline style="max-width: 100%; display: block;"></video>
+        </div>
+    </template>
+
+    <template id="tmpl-attachment-text">
+        <div class="bubble-attachment-text collapsed">
+            <div class="attachment-text-header" style="cursor: pointer;"></div>
+            <pre class="attachment-text-body"></pre>
+        </div>
+    </template>
 
     <script type="module" src="../renderer/index.js"></script>
 </body>

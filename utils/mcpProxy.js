@@ -142,16 +142,16 @@ const serverSessions = new Map();
 const MCP_PROTOCOL_VERSION = constants.mcp?.protocolVersion || '2024-11-05';
 let initialLoadComplete = false;
 
-// ─── Windows Tree-kill Process Utility ───────────────────────────────────────
+// ─── Windows Tree-kill Process Utility Bất đồng bộ ───────────────────────────
 function killProcess(proc) {
   if (!proc || proc.pid === undefined) return;
   const pid = proc.pid;
   if (os.platform() === 'win32') {
-    try {
-      execSync(`taskkill /F /T /PID ${pid}`);
-    } catch (err) {
-      try { proc.kill(); } catch (e) {}
-    }
+    exec(`taskkill /F /T /PID ${pid}`, (err) => {
+      if (err) {
+        try { proc.kill(); } catch (e) {}
+      }
+    });
   } else {
     try { proc.kill('SIGTERM'); } catch (e) {}
   }
@@ -320,7 +320,7 @@ function createHttpSession(srvConfig) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
       controller.abort();
-    }, 15000); // Đặt cấu hình ngắt luồng 15 giây chuẩn chống treo vô hạn
+    }, 15000);
 
     try {
       const res = await fetch(url, {
@@ -594,7 +594,6 @@ const server = http.createServer(async (req, res) => {
       }
     }
     
-    // Nạp tự động các hằng số công cụ nội bộ [C]
     mcpInternalTools.toolDefinitions.forEach(tool => {
       tools.push(tool);
     });
@@ -645,7 +644,6 @@ const server = http.createServer(async (req, res) => {
           debugLog('  tool name:', params?.name);
           debugLog('  tool arguments:', JSON.stringify(params?.arguments, null, 2));
 
-          // 1. CHẶN VÀ ĐIỀU PHỐI DỄ DÀNG SANG MODULE MCP INTERNAL TOOLS [C]
           if (mcpInternalTools.isInternalTool(params?.name)) {
             try {
               const result = await mcpInternalTools.handleToolCall(params.name, params.arguments);
@@ -657,7 +655,6 @@ const server = http.createServer(async (req, res) => {
             return;
           }
 
-          // 2. Chuyển tiếp sang các mcp server phụ thuộc (STDIO / SSE)
           if (!session) {
             jsonRpc(res, { jsonrpc: '2.0', id: req2.id, error: { message: 'Server session not found' } }, reqOrigin);
             return;

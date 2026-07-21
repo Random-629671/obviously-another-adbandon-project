@@ -10,55 +10,12 @@ const fs = require('fs-extra');
 const { nanoid } = require('nanoid');
 
 function sanitizeSessionTurns(turns) {
-    let result = [];
-    let lastNonThoughtRole = null;
-    let mutated = false;
+    // 1. Loại bỏ các lượt chat Swarm nội bộ trong RAM/file
+    let filtered = turns.filter(turn => !turn.metadata?.isSwarmInternal);
 
-    for (const turn of turns) {
-        if (turn.role === 'model' && turn.isThought) {
-            result.push(turn);
-            continue;
-        }
-
-        // Cập nhật trạng thái lastNonThoughtRole khi gặp system turn để ngăn so khớp nhầm với model turn sau đó
-        if (turn.role === 'system') {
-            result.push(turn);
-            lastNonThoughtRole = 'system';
-            continue;
-        }
-
-        // Chỉ kiểm tra trùng lặp với các vai trò user và model thông thường
-        if (lastNonThoughtRole === turn.role && (turn.role === 'user' || turn.role === 'model')) {
-            mutated = true;
-            if (turn.role === 'user') {
-                result.push({
-                    role: 'model',
-                    text: '[Removed]',
-                    createTime: new Date().toISOString()
-                });
-            } else {
-                result.push({
-                    role: 'user',
-                    text: '[User message removed]',
-                    createTime: new Date().toISOString()
-                });
-            }
-        }
-
-        result.push(turn);
-        lastNonThoughtRole = turn.role;
-    }
-    
-    let firstNonSystemIndex = result.findIndex(t => t.role !== 'system');
-    if (firstNonSystemIndex !== -1 && result[firstNonSystemIndex].role === 'model') {
-        mutated = true;
-        result.splice(firstNonSystemIndex, 0, {
-            role: 'user',
-            text: '[User message removed]',
-            createTime: new Date().toISOString()
-        });
-    }
-    return { result, mutated };
+    // 2. Không tự ý chèn các lượt giả [Removed] gây ô nhiễm dữ liệu lưu trữ vật lý.
+    // Tầng Provider API (gemini.js & baseProvider.js) chịu trách nhiệm gộp turns liên tiếp an toàn.
+    return { result: filtered, mutated: false };
 }
 
 async function branchSession(filename, turnIndex) {

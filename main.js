@@ -85,7 +85,7 @@ app.on('before-quit', async (e) => {
         e.preventDefault(); // Ngăn chặn thoát mặc định để dọn dẹp bất đồng bộ an toàn
         log.warn("Shutting down gracefully...");
         try {
-            await chatbotService.summarizeAndAnalyze();
+            //await chatbotService.summarizeAndAnalyze();
         } catch (err) {
             log.alert("Error during shutdown analysis", err);
         }

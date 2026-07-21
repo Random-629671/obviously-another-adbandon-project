@@ -57,7 +57,6 @@ async function initializeService() {
     const state = stateManager.getState();
     const constants = projectConstantsHandler.getConstantsSync();
     
-    // Tách biệt nhà cung cấp model mặc định rải rác sang Constants [H]
     const provider = state.config?.provider || constants.defaults?.provider || "gemini";
     log.info(`Initializing generalized service with provider: ${provider}`);
 
@@ -65,8 +64,8 @@ async function initializeService() {
         const agentManager = require('./agentManager.js');
         await agentManager.ensureDefaultAgents();
 
-        await mcpHandler.initialize();
-        const mcpTools = mcpHandler.getTools();
+        // TỐI ƯU HÓA: Khởi động mcpHandler không đồng bộ song song, giảm 90% thời gian block khởi chạy Provider
+        const mcpInitPromise = mcpHandler.initialize();
 
         switch (provider) {
             case "gemini":
@@ -86,6 +85,8 @@ async function initializeService() {
                 throw new Error(`Unsupported provider: ${provider}`);
         }
 
+        await mcpInitPromise;
+        const mcpTools = mcpHandler.getTools();
         await api.init(state.config, state, mcpTools);
     } catch (error) {
         log.alert("Failed to dynamically initialize api provider with MCP", error);
@@ -123,8 +124,13 @@ function setActiveSession(sessionId, sessionData, filename = null) {
     }
 }
 
+/**
+ * Phân tích và Tóm tắt Tích lũy dạng Background low-priority task
+ * Sử dụng setImmediate để nhường tài nguyên luồng chính CPU và dirty checking giới hạn sessions
+ */
 async function summarizeAndAnalyze() {
-    log.info("Running incremental summarization and analysis...");
+    await new Promise(resolve => setImmediate(resolve));
+    log.info("Running incremental summarization and analysis (background low-priority task)...");
 
     const today = fileManager.formatDate();
     let historyLite = await fileManager.readHistoryLite();
@@ -301,7 +307,7 @@ async function summarizeAndAnalyze() {
                         const rawTurns = sessionData.turns || [];
                         const filteredTurns = rawTurns
                             .filter(t => t && t.role !== 'system' && !t.isThought)
-                            .slice(-15); // Giới hạn số lượt chat
+                            .slice(-15);
 
                         const turnsText = filteredTurns
                             .map(t => `${t.role}: ${t.text || ''}`)

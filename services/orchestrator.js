@@ -14,27 +14,90 @@ const path = require('path');
 const { nanoid } = require('nanoid');
 const projectConstantsHandler = require('../utils/projectConstantsHandler');
 const swarmOrchestrator = require('./swarmOrchestrator.js');
+const mediaUploader = require('../utils/mediaUploader.js');
+
+/**
+ * Thuật toán Ước lượng Token Thích ứng (Adaptive Token Estimation Algorithm)
+ * Thích ứng động với các ký tự tiếng Việt đa byte và cấu trúc Neuro JSON đặc thù
+ */
+function estimateTokenCount(text) {
+    if (!text) return 0;
+    const hasVietnamese = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệđìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]/i.test(text);
+    const isJSON = text.trim().startsWith('{') || text.trim().startsWith('[');
+    
+    let charsPerToken = 4.0; // Tiếng Anh chuẩn (English default)
+    if (hasVietnamese) {
+        charsPerToken = 1.8; // Tiếng Việt có dấu trung bình 1.8 ký tự/token do cơ chế rã tách âm tiết
+    } else if (isJSON) {
+        charsPerToken = 2.8; // JSON cú pháp trung bình 2.8 ký tự/token cho ngoặc, nháy kép
+    }
+    
+    return Math.ceil(text.length / charsPerToken);
+}
 
 function estimateSessionTokens(turns) {
-    const constants = projectConstantsHandler.getConstantsSync();
-    const charsPerToken = constants.orchestrator?.charsPerToken || 4;
-
     let totalTokens = 0;
     for (const turn of turns) {
         if (turn.text) {
-            totalTokens += Math.ceil(turn.text.length / charsPerToken);
+            totalTokens += estimateTokenCount(turn.text);
         }
         const attachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
         for (const att of attachments) {
             if (att.type === 'text') {
                 const textContent = att.text || att.data || '';
-                totalTokens += Math.ceil(textContent.length / charsPerToken);
+                totalTokens += estimateTokenCount(textContent);
             } else if (att.type === 'image') {
                 totalTokens += 258;
             }
         }
     }
     return totalTokens;
+}
+
+async function executeIndependentAgent({
+    agentName,
+    agentQuery,
+    sessionScope,
+    api,
+    chatMode,
+    sendChatMessageToUI,
+    estimateSessionTokens
+}) {
+    const agentManager = require('./agentManager.js');
+    const rateLimiter = require('../utils/rateLimiter.js');
+
+    log.info(`[Orchestrator] Khởi chạy đặc vụ độc lập: "${agentName}" cho truy vấn: "${agentQuery}"`);
+
+    const agentSystemPrompt = await agentManager.getAgentSystemPrompt(agentName);
+    
+    const state = stateManager.getState();
+    const originalSystem = state.config.overrideSystemInstruction;
+    state.config.overrideSystemInstruction = agentSystemPrompt;
+
+    const turns = sessionScope.getTurns();
+    const lastModelIndex = turns.length - 2;
+    const historyTurns = turns.slice(0, lastModelIndex + 1);
+    
+    const promptTurn = { role: "user", text: agentQuery || "Bắt đầu làm việc." };
+
+    try {
+        let agentResponse = "";
+        sendChatMessageToUI([{ tone: "neutral", message: "...", isChunk: true, isDone: false }], {}, sessionScope);
+
+        await rateLimiter.schedule(() => api.sendMessage([promptTurn], historyTurns, (chunk, isThought) => {
+            agentResponse += chunk;
+            sendChatMessageToUI([{ tone: "neutral", message: chunk, isChunk: true, isDone: false, isThought: false }], {}, sessionScope);
+        }));
+
+        sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true }], {}, sessionScope);
+
+        await sessionScope.addTurn("model", agentResponse, false);
+
+        const totalTokens = estimateSessionTokens(sessionScope.getTurns());
+        sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true }], { totalTokens }, sessionScope);
+    } finally {
+        state.config.overrideSystemInstruction = originalSystem;
+    }
 }
 
 async function sendMessage({
@@ -58,6 +121,31 @@ async function sendMessage({
     }
 
     log.debug(`[Orchestrator] sendMessage parsing role: ${role}, content: ${textContent}, attachments count: ${attachments.length}`);
+
+    if (attachments && attachments.length > 0) {
+        for (let att of attachments) {
+            if (att.path && await fs.pathExists(att.path)) {
+                try {
+                    const buffer = await fs.readFile(att.path);
+                    const cloudUrl = await mediaUploader.uploadIfNeeded(buffer, att.name, att.mimeType);
+                    if (cloudUrl) {
+                        att.cloudUrl = cloudUrl;
+                        log.info(`[Orchestrator] Attachment ${att.name} successfully uploaded to cloud: ${cloudUrl}`);
+                    } else {
+                        log.info(`[Orchestrator] Attachment ${att.name} fallback to Base64 (No Cloud URL).`);
+                    }
+
+                    if (att.type === 'text') {
+                        att.text = buffer.toString('utf-8');
+                    } else {
+                        att.data = buffer.toString('base64');
+                    }
+                } catch (err) {
+                    log.alert(`[Orchestrator] Failed to process attachment ${att.name}:`, err);
+                }
+            }
+        }
+    }
     
     const initialTurnsCount = sessionScope.getTurns().length;
     await sessionScope.addTurn(role, textContent, false, attachments);
@@ -66,12 +154,12 @@ async function sendMessage({
     const constants = projectConstantsHandler.getConstantsSync();
     const chatMode = state.config.chatMode || constants.defaults?.chatMode || "neuro";
 
-    // Chuyển quyền điều khiển sang SwarmOrchestrator khi phát hiện cú pháp /swarm
+    // 1. Kiểm tra Lệnh gọi Swarm
     const isSwarm = textContent.trim().toLowerCase().startsWith('/swarm');
     if (isSwarm) {
         let swarmQuery = textContent.trim().slice(6).trim();
         if (!swarmQuery) {
-            const usageMsg = projectStringHandler.getString('swarm_usage');
+            const usageMsg = projectStringHandler.getString('swarmUsage');
             sendChatMessageToUI([{ tone: "neutral", message: usageMsg }], {}, sessionScope);
             await sessionScope.addTurn("model", usageMsg, false);
             return;
@@ -97,6 +185,38 @@ async function sendMessage({
         return;
     }
 
+    // 2. Kiểm tra Lệnh gọi Agent độc lập
+    const isAgentCommand = textContent.trim().toLowerCase().startsWith('/agent');
+    if (isAgentCommand) {
+        let agentContent = textContent.trim().slice(6).trim();
+        let spaceIdx = agentContent.indexOf(' ');
+        let agentName = spaceIdx === -1 ? agentContent : agentContent.slice(0, spaceIdx).trim();
+        let agentQuery = spaceIdx === -1 ? "" : agentContent.slice(spaceIdx).trim();
+
+        if (!agentName) {
+            const usageMsg = "[System] Cú pháp: /agent <agentname> <yêu cầu>";
+            sendChatMessageToUI([{ tone: "neutral", message: usageMsg }], {}, sessionScope);
+            await sessionScope.addTurn("model", usageMsg, false);
+            return;
+        }
+
+        try {
+            await executeIndependentAgent({
+                agentName,
+                agentQuery,
+                sessionScope,
+                api,
+                chatMode,
+                sendChatMessageToUI,
+                estimateSessionTokens
+            });
+        } catch (agentErr) {
+            log.alert(`[Orchestrator] Agent ${agentName} execution failed:`, agentErr);
+            sendChatMessageToUI([{ tone: "serious", message: `[Agent Error] ${agentErr.message}` }], {}, sessionScope);
+        }
+        return;
+    }
+
     const activeToolsCount = mcpHandler.getTools().length;
     log.info(`[Orchestrator] Dispatching message. Provider: ${state.config.provider}, Chat Mode: ${chatMode}, Available MCP Tools in registry: ${activeToolsCount}`);
 
@@ -105,7 +225,6 @@ async function sendMessage({
         let loopCount = 0;
         
         const maxLoops = constants.orchestrator?.maxToolCallingLoop || 5;
-
         const executedToolCalls = [];
 
         while (continueLoop && loopCount < maxLoops) {
@@ -211,14 +330,14 @@ async function sendMessage({
                         const previousCall = executedToolCalls.find(c => c.name === toolName && c.argsStr === argsStr);
                         if (previousCall && previousCall.isError) {
                             log.warn(`[Orchestrator] Detected duplicate failed tool call for '${toolName}' with identical arguments. Breaking loop.`);
-                            const warningMsg = projectStringHandler.getString('safeguard_loop_detected', toolName);
+                            const warningMsg = projectStringHandler.getString('safeguardLoopDetected', toolName);
                             sendChatMessageToUI([{ tone: "serious", message: warningMsg }], {}, sessionScope);
                             await sessionScope.addTurn("system", warningMsg, false);
                             continueLoop = false;
                             break;
                         }
 
-                        const toolCallMsg = projectStringHandler.getString('mcp_calling', toolName, JSON.stringify(args, null, 2));
+                        const toolCallMsg = projectStringHandler.getString('mcpCalling', toolName, JSON.stringify(args, null, 2));
                         sendChatMessageToUI([{
                             tone: "mcp-call",
                             message: toolCallMsg,
@@ -230,7 +349,6 @@ async function sendMessage({
                         try {
                             const mcpRes = await mcpHandler.executeTool(toolName, args);
                             
-                            // Đánh dấu lỗi nếu MCP response chứa cờ báo lỗi theo tiêu chuẩn MCP
                             if (mcpRes && mcpRes.isError) {
                                 isError = true;
                             }
@@ -247,7 +365,7 @@ async function sendMessage({
 
                         executedToolCalls.push({ name: toolName, argsStr, isError });
 
-                        const toolResultMsg = projectStringHandler.getString('mcp_result', toolName, toolResultStr);
+                        const toolResultMsg = projectStringHandler.getString('mcpResult', toolName, toolResultStr);
                         sendChatMessageToUI([{
                             tone: "mcp-result",
                             message: toolResultMsg,
@@ -312,7 +430,7 @@ async function sendMessage({
                         const previousCall = executedToolCalls.find(c => c.name === toolName && c.argsStr === argsStr);
                         if (previousCall && previousCall.isError) {
                             log.warn(`[Orchestrator] Detected duplicate failed tool call for '${toolName}' with identical arguments. Breaking loop.`);
-                            const warningMsg = projectStringHandler.getString('safeguard_loop_detected', toolName);
+                            const warningMsg = projectStringHandler.getString('safeguardLoopDetected', toolName);
                             sendChatMessageToUI([{ tone: "serious", message: warningMsg }], {}, sessionScope);
                             await sessionScope.addTurn("system", warningMsg, false);
                             continueLoop = false;
@@ -321,7 +439,7 @@ async function sendMessage({
 
                         sendChatMessageToUI([{
                             tone: "mcp-call",
-                            message: projectStringHandler.getString('mcp_calling', toolName, JSON.stringify(args, null, 2)),
+                            message: projectStringHandler.getString('mcpCalling', toolName, JSON.stringify(args, null, 2)),
                             id: callId
                         }], {}, sessionScope);
 
@@ -330,7 +448,6 @@ async function sendMessage({
                         try {
                             const mcpRes = await mcpHandler.executeTool(toolName, args);
 
-                            // Đánh dấu lỗi nếu MCP response chứa cờ báo lỗi theo tiêu chuẩn MCP
                             if (mcpRes && mcpRes.isError) {
                                 isError = true;
                             }
@@ -349,7 +466,7 @@ async function sendMessage({
 
                         sendChatMessageToUI([{
                             tone: "mcp-result",
-                            message: projectStringHandler.getString('mcp_result', toolName, toolResultStr),
+                            message: projectStringHandler.getString('mcpResult', toolName, toolResultStr),
                             id: callId
                         }], {}, sessionScope);
 
@@ -395,11 +512,10 @@ async function sendMessage({
             }
         }
 
-        const activePath = fileManager.currentSessionHistoryPath();
+        const currentFilename = sessionScope.filename;
         const fallbackTitle = constants.orchestrator?.fallbackSessionTitle || "Untitled Chat";
         
-        if (activePath && initialTurnsCount === 0) {
-            const currentFilename = path.basename(activePath);
+        if (currentFilename && initialTurnsCount === 0) {
             fileManager.readHistorySession(currentFilename).then(async (sessionData) => {
                 if (sessionData && (sessionData.title === "New Conversation" || sessionData.title === fallbackTitle)) {
                     log.info("[Orchestrator] Generating auto-title in background...");
@@ -601,5 +717,6 @@ async function rerunTurn({
 module.exports = {
     sendMessage,
     rerunTurn,
-    estimateSessionTokens
+    estimateSessionTokens,
+    executeIndependentAgent
 };

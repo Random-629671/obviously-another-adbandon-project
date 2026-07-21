@@ -11,13 +11,22 @@ window.live2dMouthValue = 0;
 // Tập hợp theo dõi để ngăn lỗi liên kết nhiều lần của Web Audio API (InvalidStateError)
 const connectedAudioElements = new WeakSet();
 
+let initAttempts = 0;
+const MAX_INIT_ATTEMPTS = 5;
+
 export async function initLive2D() {
     const container = document.getElementById('live2d-container');
     const canvas = document.getElementById('live2d-canvas');
     if (!container || !canvas) return;
 
     if (!window.PIXI || !window.PIXI.live2d) {
-        console.warn("[Live2D] PIXI hoặc pixi-live2d-display chưa sẵn sàng. Đang thử lại sau...");
+        initAttempts++;
+        if (initAttempts > MAX_INIT_ATTEMPTS) {
+            console.error("[Live2D] PIXI hoặc pixi-live2d-display không thể nạp sau nhiều lần thử.");
+            container.style.display = 'none';
+            return;
+        }
+        console.warn(`[Live2D] PIXI hoặc pixi-live2d-display chưa sẵn sàng (Lần thử ${initAttempts}/${MAX_INIT_ATTEMPTS}). Đang thử lại sau...`);
         const delay = window.projectConstants?.live2d?.initDelayMs;
         if (delay === undefined) {
             console.debug("[live2dHandler.js] Centralized initDelayMs constant is missing.");
@@ -86,10 +95,21 @@ export async function initLive2D() {
             });
         }
 
+        const closeBtn = document.getElementById('live2d-close-btn');
+        if (closeBtn) {
+            closeBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                container.style.display = 'none';
+            });
+        }
+
         setupDraggableWidget(container);
 
     } catch (err) {
         console.error("[Live2D] Gặp sự cố nghiêm trọng khi khởi tạo Live2D Application:", err);
+        if (container) {
+            container.style.display = 'none';
+        }
     }
 }
 
@@ -124,6 +144,7 @@ function setupDraggableWidget(container) {
 
     dragHandle.addEventListener('mousedown', (e) => {
         if (e.target.tagName === 'BUTTON') return; 
+        e.preventDefault(); // [FIX] Ngăn native drag/selection can thiệp phá hỏng sự kiện mousemove
         isDragging = true;
         startX = e.clientX;
         startY = e.clientY;
@@ -175,7 +196,7 @@ export function registerAudioForLipSync(audioElement) {
             audioContext.resume();
         }
 
-        // Kiểm tra phòng thủ: Tránh lỗi kết nối nhiều lần trên cùng một phần tử Audio (Web Audio API limitation)
+        // Kiểm tra phòng thủ: Tránh lỗi liên kết nhiều lần trên cùng một phần tử Audio (Web Audio API limitation)
         if (!connectedAudioElements.has(audioElement)) {
             const source = audioContext.createMediaElementSource(audioElement);
             source.connect(analyser);

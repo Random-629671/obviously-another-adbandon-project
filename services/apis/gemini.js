@@ -133,7 +133,7 @@ class GeminiProvider extends BaseProvider {
                                     delay: { type: 'NUMBER' },
                                     message: { type: 'STRING' }
                                 },
-                                required: ["tone", "delay", "message"] // Đã bổ sung "delay" để đảm bảo strict-compliant
+                                required: ["tone", "delay", "message"]
                             }
                         }
                     },
@@ -340,7 +340,6 @@ class GeminiProvider extends BaseProvider {
     }
 
     async overrideSummary(prompt) {
-        // Fallback backward compatibility route mapping
         return this.overallSummary(prompt);
     }
 
@@ -401,9 +400,8 @@ class GeminiProvider extends BaseProvider {
         for (const turn of turns) {
             let role = turn.role === "model" ? "model" : turn.role;
             
-            // Sửa đổi cơ chế gán vai trò an toàn cho Gemini tool results
             if (turn.toolResult) {
-                role = "tool"; // Bắt buộc phải là "tool" đối với phản hồi thực thi hàm
+                role = "tool"; 
             } else if (role === "system") {
                 role = "user";
             }

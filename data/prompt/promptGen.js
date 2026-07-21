@@ -12,6 +12,7 @@ const projectConstantsHandler = require('../../utils/projectConstantsHandler');
 let cachedCodebaseMap = "";
 let lastScanTime = 0;
 let lastWorkspacePath = "";
+let isScanning = false;
 const SCAN_CACHE_TIMEOUT = 30000; // Bộ đệm 30 giây
 
 function getEmotionIndex(persona) {
@@ -64,88 +65,110 @@ function getProjectKnowledgeSync() {
     return null;
 }
 
+/**
+ * Hàm quét nền bất đồng bộ hoàn toàn (Background Async Scanning)
+ * Đảm bảo luồng chính của Electron luôn mượt mà ngay cả với codebase lớn hàng chục ngàn file
+ */
+async function runBackgroundWorkspaceScan(workspacePath, maxDepth) {
+    if (isScanning) return;
+    isScanning = true;
+    try {
+        const constants = projectConstantsHandler.getConstantsSync();
+        const ignoreList = constants.workspace?.ignoreFolders || [
+            'node_modules', '.git', 'dist', 'build', 'out', '.venv', 'env', 'venv',
+            '__pycache__', 'target', '.next', '.nuxt', '.cache', 'bower_components',
+            '.idea', '.vscode', 'media_cache.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'
+        ];
+        const ignoreExtensions = constants.workspace?.ignoreExtensions || [
+            '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.mp4', '.mp3', '.wav', '.flac',
+            '.pdf', '.zip', '.tar', '.gz', '.rar', '.7z', '.exe', '.dll', '.so', '.dylib',
+            '.woff', '.woff2', '.ttf', '.eot', '.ico', '.map'
+        ];
+        const limitFiles = constants.workspace?.maxFilesPrompt || 150;
+        const actualMaxDepth = constants.workspace?.maxDepth || maxDepth;
+
+        let lines = [];
+        
+        async function traverse(currentDir, currentDepth = 0) {
+            if (currentDepth > actualMaxDepth) return;
+            if (lines.length > limitFiles) return;
+
+            let files;
+            try {
+                files = await fs.readdir(currentDir);
+            } catch (e) {
+                return;
+            }
+
+            for (const file of files) {
+                if (ignoreList.includes(file)) continue;
+                const fullPath = path.join(currentDir, file);
+                let stats;
+                try {
+                    stats = await fs.stat(fullPath);
+                } catch (e) {
+                    continue;
+                }
+
+                if (stats.isDirectory()) {
+                    const indent = '  '.repeat(currentDepth);
+                    lines.push(`${indent}📁 ${file}/`);
+                    await traverse(fullPath, currentDepth + 1);
+                } else {
+                    const ext = path.extname(file).toLowerCase();
+                    if (ignoreExtensions.includes(ext)) continue;
+
+                    const indent = '  '.repeat(currentDepth);
+                    const sizeKB = (stats.size / 1024).toFixed(1);
+                    lines.push(`${indent}📄 ${file} (${sizeKB} KB)`);
+                }
+            }
+        }
+
+        await traverse(workspacePath);
+
+        if (lines.length > limitFiles) {
+            lines = lines.slice(0, limitFiles);
+            lines.push('  ... [and more files, use grep_workspace_search to find more]');
+        }
+
+        cachedCodebaseMap = lines.join('\n');
+        lastScanTime = Date.now();
+        lastWorkspacePath = workspacePath;
+    } catch (err) {
+        // Safe silent error recovery
+    } finally {
+        isScanning = false;
+    }
+}
+
 function generateCodebaseMap(workspacePath, maxDepth = 4) {
     if (!workspacePath || !fs.existsSync(workspacePath)) {
         return "Workspace directory not found or not specified.";
     }
 
     const now = Date.now();
-    // Trả về dữ liệu từ cache ngay lập tức nếu chưa quá thời gian TIMEOUT và trùng đường dẫn workspace
-    if (cachedCodebaseMap && lastWorkspacePath === workspacePath && (now - lastScanTime < SCAN_CACHE_TIMEOUT)) {
-        return cachedCodebaseMap;
-    }
-
-    const constants = projectConstantsHandler.getConstantsSync();
     
-    const ignoreList = constants.workspace?.ignoreFolders || [
-        'node_modules', '.git', 'dist', 'build', 'out', '.venv', 'env', 'venv',
-        '__pycache__', 'target', '.next', '.nuxt', '.cache', 'bower_components',
-        '.idea', '.vscode', 'media_cache.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'
-    ];
-
-    const ignoreExtensions = constants.workspace?.ignoreExtensions || [
-        '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.mp4', '.mp3', '.wav', '.flac',
-        '.pdf', '.zip', '.tar', '.gz', '.rar', '.7z', '.exe', '.dll', '.so', '.dylib',
-        '.woff', '.woff2', '.ttf', '.eot', '.ico', '.map'
-    ];
-
-    const limitFiles = constants.workspace?.maxFilesPrompt || 150;
-    const actualMaxDepth = constants.workspace?.maxDepth || maxDepth;
-
-    let lines = [];
-    
-    function traverse(currentDir, currentDepth = 0) {
-        if (currentDepth > actualMaxDepth) return;
-        
-        let files;
-        try {
-            files = fs.readdirSync(currentDir);
-        } catch (e) {
-            return;
-        }
-
-        for (const file of files) {
-            if (ignoreList.includes(file)) continue;
-            
-            const fullPath = path.join(currentDir, file);
-            let stats;
-            try {
-                stats = fs.statSync(fullPath);
-            } catch (e) {
-                continue;
-            }
-
-            if (stats.isDirectory()) {
-                const indent = '  '.repeat(currentDepth);
-                lines.push(`${indent}📁 ${file}/`);
-                traverse(fullPath, currentDepth + 1);
-            } else {
-                const ext = path.extname(file).toLowerCase();
-                if (ignoreExtensions.includes(ext)) continue;
-
-                const indent = '  '.repeat(currentDepth);
-                const sizeKB = (stats.size / 1024).toFixed(1);
-                lines.push(`${indent}📄 ${file} (${sizeKB} KB)`);
-            }
-        }
+    // Nếu chưa có cache hoặc người dùng vừa đổi Workspace, kích hoạt quét nền và trả về thông báo chờ
+    if (!cachedCodebaseMap || lastWorkspacePath !== workspacePath) {
+        runBackgroundWorkspaceScan(workspacePath, maxDepth);
+        return "Codebase structure is being analyzed in background. Please wait a moment...";
     }
 
-    traverse(workspacePath);
-
-    // Giới hạn số lượng file để tránh phình ngữ cảnh (bloat prompt)
-    if (lines.length > limitFiles) {
-        lines = lines.slice(0, limitFiles);
-        lines.push('  ... [and more files, use grep_workspace_search to find more]');
+    // Nếu cache đã quá hạn, kích hoạt quét nền cập nhật lại một cách bất đồng bộ
+    if (now - lastScanTime > SCAN_CACHE_TIMEOUT) {
+        runBackgroundWorkspaceScan(workspacePath, maxDepth);
     }
-
-    cachedCodebaseMap = lines.join('\n');
-    lastScanTime = now;
-    lastWorkspacePath = workspacePath;
 
     return cachedCodebaseMap;
 }
 
 function getSystemInstruction(persona, historyLite, interestData, notebook, example, chatMode = "neuro", projectKnowledge = null, config = null) {
+    // 1. CHẶN VÀ ĐIỀU HƯỚNG BẤT KỲ GHI ĐÈ ĐẶC VỤ / SWARM NÀO ĐỂ TĂNG HIỆU SUẤT TRUYỀN TẢI CHỈ THỊ
+    if (config && config.overrideSystemInstruction) {
+        return config.overrideSystemInstruction;
+    }
+
     const regularName = notebook?.user?.regularname || "User";
     const relationship = notebook?.user?.relationship || "friend";
 
@@ -170,14 +193,8 @@ function getSystemInstruction(persona, historyLite, interestData, notebook, exam
 
     let codingModePart = "";
     try {
-        // Tận dụng đối tượng config được truyền trực tiếp từ RAM để tránh đọc I/O đĩa cứng đồng bộ lặp lại
-        let configData = config;
-        if (!configData) {
-            const configPath = path.join(__dirname, '../../config.json');
-            if (fs.existsSync(configPath)) {
-                configData = fs.readJsonSync(configPath);
-            }
-        }
+        // TỐI ƯU HÓA: Sử dụng trực tiếp config nạp từ bộ nhớ RAM thay vì fs.readJsonSync liên tục trên đĩa cứng
+        const configData = config || stateManager?.getState()?.config;
 
         if (configData && configData.coding_mode_active && configData.workspace_path) {
             const codebaseMap = generateCodebaseMap(configData.workspace_path);
@@ -242,7 +259,7 @@ Each prompt has these fields: user, system, context. All have its purpose and no
     - metadata: an object that contains some small data like timestamp,...
 
 Output schema explanation:
-- overallTone: Should show the main mood of the response.
+- overallTone: Show the main mood of the response.
 - segments: Break the full response into smaller chunks with its own tone and message. If some segments have the same tone, you can combine them into one segment. Inside each segment, there are:
     + tone: The mood of that chunk of the message.
     + delay: A waiting delay between each message to make the conversation more realistic. 
@@ -488,7 +505,7 @@ Rules:
 
 function getSwarmCoderPrompt(coderAgent, swarmQuery) {
     const projectStringHandler = require('../../utils/projectStringHandler.js');
-    return `Bạn là đặc vụ chuyên trách: ${coderAgent.name} (${projectStringHandler.getString('swarm_coder_role')}).
+    return `Bạn là đặc vụ chuyên trách: ${coderAgent.name} (${projectStringHandler.getString('swarmCoderRole')}).
 Chỉ dẫn hoạt động của bạn: ${coderAgent.systemPrompt}
 
 Yêu cầu thực thi của người dùng: "${swarmQuery}"
@@ -498,7 +515,7 @@ Hãy xây dựng giải pháp và viết mã nguồn thật chi tiết, tối ư
 
 function getSwarmReviewerPrompt(reviewerAgent, swarmQuery, coderDraft) {
     const projectStringHandler = require('../../utils/projectStringHandler.js');
-    return `Bạn là đặc vụ chuyên trách phản biện: ${reviewerAgent.name} (${projectStringHandler.getString('swarm_reviewer_role')}).
+    return `Bạn là đặc vụ chuyên trách phản biện: ${reviewerAgent.name} (${projectStringHandler.getString('swarmReviewerRole')}).
 Chỉ dẫn hoạt động của bạn: ${reviewerAgent.systemPrompt}
 
 Yêu cầu ban đầu của người dùng: "${swarmQuery}"

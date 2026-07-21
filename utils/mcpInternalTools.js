@@ -317,23 +317,25 @@ function handleGrepWorkspaceSearch(args) {
     const constants = projectConstantsHandler.getConstantsSync();
     const maxWorkspaceMatches = constants.mcp?.maxWorkspaceMatches || 100;
 
-    function search(currentDir) {
+    // Giải thuật đệ quy bất đồng bộ Promise-based ngăn chặn block Event Loop hoàn toàn
+    async function search(currentDir) {
       if (matchCount >= maxWorkspaceMatches) return;
 
       let files;
       try {
-        files = fs.readdirSync(currentDir);
+        files = await fs.readdir(currentDir);
       } catch (e) {
         return;
       }
 
       for (const file of files) {
+        if (matchCount >= maxWorkspaceMatches) break;
         if (ignoreList.includes(file)) continue;
 
         const fullPath = path.join(currentDir, file);
         let stats;
         try {
-          stats = fs.statSync(fullPath);
+          stats = await fs.stat(fullPath);
         } catch (e) {
           continue;
         }
@@ -341,37 +343,41 @@ function handleGrepWorkspaceSearch(args) {
         const relPath = path.relative(workspacePath, fullPath).replace(/\\/g, '/');
 
         if (stats.isDirectory()) {
-          search(fullPath);
+          await search(fullPath);
         } else {
           const ext = path.extname(file).toLowerCase();
           if (ignoreExtensions.includes(ext)) continue;
 
           try {
-            const content = fs.readFileSync(fullPath, 'utf8');
+            const content = await fs.readFile(fullPath, 'utf8');
             const lines = content.split('\n');
-            lines.forEach((line, index) => {
+            for (let index = 0; index < lines.length; index++) {
+              if (matchCount >= maxWorkspaceMatches) break;
+              const line = lines[index];
               const matched = (regex instanceof RegExp) ? regex.test(line) : line.includes(regex);
-              if (matched && matchCount < maxWorkspaceMatches) {
+              if (matched) {
                 results.push(`File: ${relPath}:${index + 1}\n  | ${line.trim()}`);
                 matchCount++;
               }
-            });
+            }
           } catch (e) {
-            // Skip unreadable files silently
+            // Bỏ qua các tệp không đọc được
           }
         }
       }
     }
 
-    search(workspacePath);
+    search(workspacePath)
+      .then(() => {
+        const resultText = results.length > 0 
+          ? `Found ${results.length} matches in workspace:\n\n${results.join('\n\n')}`
+          : `No matches found for pattern "${pattern}" in workspace.`;
 
-    const resultText = results.length > 0 
-      ? `Found ${results.length} matches in workspace:\n\n${results.join('\n\n')}`
-      : `No matches found for pattern "${pattern}" in workspace.`;
-
-    resolve({
-      content: [{ type: "text", text: resultText }]
-    });
+        resolve({
+          content: [{ type: "text", text: resultText }]
+        });
+      })
+      .catch(reject);
   });
 }
 

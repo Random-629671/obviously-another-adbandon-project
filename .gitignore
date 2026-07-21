@@ -17,9 +17,10 @@ tests
 .git
 .venv
 
-./config.json
+config.json
 
 server
+externalFunction
 
 tmp
 

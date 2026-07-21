@@ -43,7 +43,7 @@ function registerIpcHandlers(mainWindow) {
         }
 
         if (!userMessage || (typeof userMessage === 'string' && !userMessage.trim())) {
-            mainWindow.webContents.send('bot-response', { type: 'bot', message: projectStringHandler.getString('err_catch_failed') });
+            mainWindow.webContents.send('bot-response', { type: 'bot', message: projectStringHandler.getString('errCatchFailed') });
             return;
         }
 
