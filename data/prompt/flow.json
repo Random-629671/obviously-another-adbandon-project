@@ -1,0 +1,26 @@
+{
+  "flows": {
+    "default": {
+      "type": "structured",
+      "main_agent": "manager",
+      "steps": [
+        {
+          "agent": "coder",
+          "action": "draft"
+        },
+        {
+          "agent": "reviewer",
+          "action": "critique"
+        }
+      ]
+    },
+    "unstructured": {
+      "type": "unstructured",
+      "agents": [
+        "coder",
+        "reviewer"
+      ],
+      "consensus_keyword": "CONSENSUS_REACHED"
+    }
+  }
+}

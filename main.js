@@ -37,7 +37,6 @@ function sendLogToUI(logMessage) {
 
 function sendChatMessageToUI(sender, message, meta) {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
-        // CHUYỂN TIẾP meta chứa filename để renderer so khớp cửa sổ hoạt động
         mainWindow.webContents.send('bot-response', { type: sender, message: message, meta: meta });
 
         if (sender == 'bot' && message && Array.isArray(message)) {
@@ -52,9 +51,9 @@ function sendChatMessageToUI(sender, message, meta) {
 }
 
 app.whenReady().then(async () => {
-    chatbotService = require('./services/serviceHandler.js');
-    log = require('./utils/logger.js');
-    registerIpcHandlers = require('./utils/ipc').registerIpcHandlers;
+    chatbotService = require('./services/core/serviceHandler.js');
+    log = require('./utils/core/logger.js');
+    registerIpcHandlers = require('./services/core/serviceHandler/ipcDispatcher.js').registerIpcHandlers;
 
     try {
         await chatbotService.initializeService();

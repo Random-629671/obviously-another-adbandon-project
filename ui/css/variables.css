@@ -1,0 +1,16 @@
+/* renderer/css/variables.css */
+:root {
+    --bg-primary: #1e1f22;
+    --bg-secondary: #2b2d31;
+    --bg-tertiary: #313338;
+    --accent-primary: #5865f2;
+    --accent-hover: #4752c4;
+    --accent-success: #248046;
+    --accent-danger: #da373c;
+    --text-normal: #f2f3f5;
+    --text-muted: #949ba4;
+    --text-code: #e3e5e8;
+    --border-color: #3f4248;
+    --font-main: sans-serif;
+    --font-mono: "Consolas", "Courier New", Courier, monospace;
+}

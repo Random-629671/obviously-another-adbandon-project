@@ -1,50 +1,8 @@
 const BaseProvider = require('./baseProvider.js');
-const log = require('../../utils/logger.js');
+const log = require('../../utils/core/logger.js');
 const promptGen = require('../../data/prompt/promptGen.js');
-const modelParamsHandler = require('../../utils/modelParamsHandler.js');
-const projectConstantsHandler = require('../../utils/projectConstantsHandler');
-
-const defaultDailySummarySchema = {
-    type: "object",
-    properties: {
-        summary: { type: "string" },
-        interests: { type: "array", items: { type: "string" } },
-        sentiment: {
-            type: "object",
-            properties: {
-                tone: { type: "string" },
-                reaction: { type: "string" }
-            },
-            required: ["tone", "reaction"],
-            additionalProperties: false
-        },
-        improvementRoom: { type: "array", items: { type: "string" } },
-        openloop: { type: "array", items: { type: "string" } }
-    },
-    required: ["summary", "interests", "sentiment", "improvementRoom", "openloop"],
-    additionalProperties: false
-};
-
-const defaultOverallSummarySchema = {
-    type: "object",
-    properties: {
-        overallSummary: { type: "string" },
-        overallInterests: { type: "array", items: { type: "string" } },
-        overallSentiment: {
-            type: "object",
-            properties: {
-                overall_tone: { type: "string" },
-                recent_reaction: { type: "string" }
-            },
-            required: ["overall_tone", "recent_reaction"],
-            additionalProperties: false
-        },
-        improvementRoom: { type: "array", items: { type: "string" } },
-        overallOpenloop: { type: "array", items: { type: "string" } }
-    },
-    required: ["overallSummary", "overallInterests", "overallSentiment", "improvementRoom", "overallOpenloop"],
-    additionalProperties: false
-};
+const modelParamsHandler = require('../../utils/config/modelParamsHandler.js');
+const projectConstantsHandler = require('../../utils/config/projectConstantsHandler.js');
 
 class OpenAIProvider extends BaseProvider {
     constructor() {
@@ -56,8 +14,6 @@ class OpenAIProvider extends BaseProvider {
         this.modelParams = {};
         this.capacity = {};
         this.state = null;
-        this.dailySummarySchema = defaultDailySummarySchema;
-        this.overallSummarySchema = defaultOverallSummarySchema;
     }
 
     async init(config, state, toolList) {
@@ -79,7 +35,7 @@ class OpenAIProvider extends BaseProvider {
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
         log.debug(`OpenAI sendMessage requested. Prompt: ${JSON.stringify(prompt)}`);
         const constants = projectConstantsHandler.getConstantsSync();
-        const chatMode = this.state.config.chatMode || constants.defaults?.chatMode || "neuro";
+        const chatMode = this.state.config.chatMode || constants.defaults?.chatMode || "normal";
         
         // Truyền trực tiếp config từ RAM vào getSystemInstruction để ngăn đọc ổ đĩa đồng bộ liên tục
         const ins = promptGen.getSystemInstruction(

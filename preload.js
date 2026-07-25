@@ -23,7 +23,6 @@ const customRenderer = {
         
         return `<pre class="hljs markdown-code-block"><code class="language-${lang}">${highlighted}</code></pre>`;
     },
-    // Chặn đứng các hành vi tiêm nhiễm mã HTML độc hại bằng cách chuyển đổi thực thể
     html(token) {
         return token.text
             .replace(/&/g, "&amp;")
@@ -79,7 +78,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getActiveSessionTokenCount: () => ipcRenderer.invoke('get-active-session-token-count'),
     activeSummarize: () => ipcRenderer.invoke('active-summarize'),
 
-    markdownToHTML: (text) => marked.parse(text),
+    /* FIX MARKDOWN: Ép async: false để trả về string đồng bộ, tránh lỗi [object Promise] */
+    markdownToHTML: (text) => {
+        if (!text) return "";
+        try {
+            return marked.parse(text, { async: false });
+        } catch (e) {
+            return text;
+        }
+    },
 
     on: (channel, func) => {
         let validChannels = ['play-bot-speech'];

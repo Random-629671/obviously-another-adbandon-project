@@ -33,26 +33,6 @@
       "model": "minimaxai/minimax-m3"
     }
   },
-  "mediaUploader": {
-    "enabled": true,
-    "provider": "dropbox",
-    "dropbox": {
-      "accessToken": "YOUR_DROPBOX_ACCESS_TOKEN",
-      "clientId": "YOUR_DROPBOX_APP_KEY",
-      "clientSecret": "YOUR_DROPBOX_APP_SECRET",
-      "refreshToken": "YOUR_DROPBOX_REFRESH_TOKEN"
-    },
-    "googleDrive": {
-      "serviceAccountKey": {
-        "type": "service_account",
-        "project_id": "your-project-id",
-        "private_key_id": "your-private-key-id",
-        "private_key": "-----BEGIN PRIVATE KEY-----\nYOUR_PRIVATE_KEY_HERE\n-----END PRIVATE KEY-----\n",
-        "client_email": "your-service-account-email@your-project.iam.gserviceaccount.com"
-      },
-      "folderId": "YOUR_OPTIONAL_GOOGLE_DRIVE_FOLDER_ID"
-    }
-  },
   "tts": {
     "enabled": false,
     "model": "piper"
@@ -62,16 +42,19 @@
   },
   "mcpServers": {
     "exa": {
+      "enabled": true,
       "type": "sse",
       "url": "https://mcp.exa.ai/mcp"
     },
     "fetch": {
+      "enabled": true,
       "command": "uvx",
       "args": [
         "mcp-server-fetch"
       ]
     },
     "filesystem": {
+      "enabled": true,
       "command": "npx",
       "args": [
         "-y",

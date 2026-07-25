@@ -1,16 +1,15 @@
-import { initTabs } from './tabMng.js';
-import { initChat, loadSessionToChat } from './chatHandler.js';
-import { initHistory } from './historyHandler.js';
-import { initConfig } from './configHandler.js';
-import { initRightPane } from './rightPaneHandler.js';
-import { addChatMessage } from './uiMng.js';
-import { initLive2D } from './live2dHandler.js';
+import { initTabs, getActiveTab } from './handlers/tabMng.js';
+import { initChat, loadSessionToChat } from './handlers/chatHandler.js';
+import { initHistory, openCodingSessionWorkspace } from './handlers/historyHandler.js';
+import { initConfig } from './handlers/configHandler.js';
+import { initRightPane } from './handlers/rightPaneHandler.js';
+import { addChatMessage } from './handlers/uiMng.js';
+import { initLive2D } from './handlers/live2dHandler.js';
 
 document.addEventListener('DOMContentLoaded', async () => {
     window.addEventListener('dragover', (e) => e.preventDefault(), false);
     window.addEventListener('drop', (e) => e.preventDefault(), false);
 
-    // Định nghĩa hàm dịch dự phòng ban đầu để ngăn chặn lỗi runtime Type Error
     window.getString = (key) => key;
 
     try {
@@ -46,27 +45,55 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     initTabs({
-        onConfigTab: () => initConfig()
+        onChatTab: () => {
+            initHistory('chat');
+        },
+        onCodingTab: () => {
+            initHistory('coding');
+        },
+        onConfigTab: () => {
+            initConfig();
+        }
     });
     
     initChat();
-    initHistory();
+    initHistory('chat');
     initRightPane();
     initLive2D();
 
     const newChatButton = document.getElementById('new-chat-button');
     if (newChatButton) {
         newChatButton.addEventListener('click', async () => {
-            const res = await window.electronAPI.newChatSession();
+            const currentTab = getActiveTab();
+            if (currentTab === 'coding') {
+                const res = await window.electronAPI.createCodingSession({ title: "New Coding Session" });
+                if (res && res.success) {
+                    await initHistory('coding');
+                    openCodingSessionWorkspace(res.filename);
+                }
+            } else {
+                const res = await window.electronAPI.newChatSession();
+                if (res && res.success) {
+                    await initHistory('chat');
+
+                    const chatWindow = document.querySelector('.chat-window');
+                    if (chatWindow) chatWindow.innerHTML = '';
+                    document.getElementById('token-count').textContent = '0 tokens';
+
+                    loadSessionToChat(res.filename);
+                    addChatMessage('system', window.getString('newSessionStarted'));
+                }
+            }
+        });
+    }
+
+    const newCodingSessionBtn = document.getElementById('new-coding-session-btn');
+    if (newCodingSessionBtn) {
+        newCodingSessionBtn.addEventListener('click', async () => {
+            const res = await window.electronAPI.createCodingSession({ title: "New Coding Session" });
             if (res && res.success) {
-                await initHistory();
-
-                const chatWindow = document.querySelector('.chat-window');
-                if (chatWindow) chatWindow.innerHTML = '';
-                document.getElementById('token-count').textContent = '0 tokens';
-
-                loadSessionToChat(res.filename);
-                addChatMessage('system', window.getString('newSessionStarted'));
+                await initHistory('coding');
+                openCodingSessionWorkspace(res.filename);
             }
         });
     }

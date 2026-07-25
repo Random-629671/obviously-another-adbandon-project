@@ -13,7 +13,7 @@ const {
     ELECTRON_PATH,
     ROOT_DIR,
     SPEECH_DAEMON_PORT
-} = require('./utils/pythonConfig');
+} = require('./utils/config/pythonConfig');
 
 const IS_WIN = process.platform === 'win32';
 const CONFIG_CACHE_FILE = path.join(VENV_PATH, 'installed_config.txt');
@@ -110,9 +110,17 @@ async function verifyNodeModules() {
  */
 async function verifyPythonLibs(pythonEnv) {
     log("Verifying Python libraries (inline check)...");
-    const checkScriptStr = "import sys; try: import torch, faster_whisper, piper, fastapi, uvicorn; sys.exit(0) except ImportError as e: print(e); sys.exit(1)";
+    const checkScript = `
+import sys
+try:
+    import torch, faster_whisper, piper, fastapi, uvicorn
+    sys.exit(0)
+except ImportError as e:
+    print(f"MISSING LIBRARY: {e}")
+    sys.exit(1)
+`;
     try {
-        await runCmd(PYTHON_PATH, ["-c", checkScriptStr], ROOT_DIR, pythonEnv);
+        await runCmd(PYTHON_PATH, ["-c", checkScript], ROOT_DIR, pythonEnv);
         return true;
     } catch (error) {
         log("Verification failed: Missing libraries.");
@@ -171,7 +179,10 @@ async function verifyLive2dLibs() {
     ];
 
     try {
-        fs.existsSync('./ui/lib');
+        const libDir = path.join(ROOT_DIR, 'ui', 'lib');
+        if (!fs.existsSync(libDir)) {
+            fs.mkdirSync(libDir, { recursive: true });
+        }
         console.log('[Live2D] Đang kiểm tra các thư viện tĩnh tại ui/lib/...');
 
         for (const lib of libs) {
@@ -209,7 +220,7 @@ async function verifyLive2dLibs() {
 
         // ─── KHỞI CHẠY MCP PROXY SONG SONG ĐỂ TỐI ƯU HÓA THỜI GIAN KHỞI ĐỘNG ───
         log("Starting MCP Proxy Server in parallel background process...");
-        const proxyPath = path.join(ROOT_DIR, 'utils', 'mcpProxy.js');
+        const proxyPath = path.join(ROOT_DIR, 'utils', 'mcp', 'mcpProxy.js');
         proxyProcess = spawn('node', [proxyPath], {
             stdio: 'inherit',
             cwd: ROOT_DIR,
@@ -336,14 +347,13 @@ print("Download sequence finished.")
 
         // ─── KHỞI CHẠY SPEECH DAEMON PHỤC VỤ TRUYỀN TẢI STT/TTS ───
         log("Starting Persistent Speech Daemon (FastAPI)...");
-        const speechServerPath = path.join(ROOT_DIR, 'services', 'speechServer.py');
+        const speechServerPath = path.join(ROOT_DIR, 'services', 'speech', 'speechServer.py');
         const speechArgs = [
             speechServerPath,
             '--port', SPEECH_DAEMON_PORT,
             '--host', '127.0.0.1'
         ];
 
-        // Xác thực lại các mô hình sau bước tải tiềm năng để áp dụng preloading
         const activeSttReady = fs.existsSync(STT_MODEL_PATH) && fs.readdirSync(STT_MODEL_PATH).length > 2;
         const activeTtsReady = fs.existsSync(TTS_PIPER_MODEL);
 

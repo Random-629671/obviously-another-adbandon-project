@@ -1,19 +1,9 @@
-/**
- * data/prompt/promptGen.js
- * Bộ tạo Prompt hệ thống thích ứng tự động lồng ghép Persona, Tri thức tích lũy, bối cảnh dự án, cấu hình Coding Mode và các Prompt Đa Đặc vụ Swarm.
- */
-
 const fs = require('fs-extra');
 const path = require('path');
-const fileManager = require('../../utils/fileMng.js');
-const projectConstantsHandler = require('../../utils/projectConstantsHandler');
-
-// Cấu hình lưu trữ cache sơ đồ codebase nhằm ngăn nghẽn luồng Electron Event Loop
-let cachedCodebaseMap = "";
-let lastScanTime = 0;
-let lastWorkspacePath = "";
-let isScanning = false;
-const SCAN_CACHE_TIMEOUT = 30000; // Bộ đệm 30 giây
+const fileManager = require('../../utils/core/fileMng.js');
+const projectConstantsHandler = require('../../utils/config/projectConstantsHandler.js');
+const stateManager = require('../../services/session/stateManager.js');
+const log = require('../../utils/core/logger.js');
 
 function getEmotionIndex(persona) {
     if (!persona.emotions || Object.keys(persona.emotions).length === 0) {
@@ -60,111 +50,12 @@ function getProjectKnowledgeSync() {
             };
         }
     } catch (err) {
-        // Safe fallback to prevent breaking system prompt generation on read errors
+        log.warn("[promptGen] Lỗi đọc tri thức dự án đồng bộ:", err);
     }
     return null;
 }
 
-/**
- * Hàm quét nền bất đồng bộ hoàn toàn (Background Async Scanning)
- * Đảm bảo luồng chính của Electron luôn mượt mà ngay cả với codebase lớn hàng chục ngàn file
- */
-async function runBackgroundWorkspaceScan(workspacePath, maxDepth) {
-    if (isScanning) return;
-    isScanning = true;
-    try {
-        const constants = projectConstantsHandler.getConstantsSync();
-        const ignoreList = constants.workspace?.ignoreFolders || [
-            'node_modules', '.git', 'dist', 'build', 'out', '.venv', 'env', 'venv',
-            '__pycache__', 'target', '.next', '.nuxt', '.cache', 'bower_components',
-            '.idea', '.vscode', 'media_cache.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'
-        ];
-        const ignoreExtensions = constants.workspace?.ignoreExtensions || [
-            '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.mp4', '.mp3', '.wav', '.flac',
-            '.pdf', '.zip', '.tar', '.gz', '.rar', '.7z', '.exe', '.dll', '.so', '.dylib',
-            '.woff', '.woff2', '.ttf', '.eot', '.ico', '.map'
-        ];
-        const limitFiles = constants.workspace?.maxFilesPrompt || 150;
-        const actualMaxDepth = constants.workspace?.maxDepth || maxDepth;
-
-        let lines = [];
-        
-        async function traverse(currentDir, currentDepth = 0) {
-            if (currentDepth > actualMaxDepth) return;
-            if (lines.length > limitFiles) return;
-
-            let files;
-            try {
-                files = await fs.readdir(currentDir);
-            } catch (e) {
-                return;
-            }
-
-            for (const file of files) {
-                if (ignoreList.includes(file)) continue;
-                const fullPath = path.join(currentDir, file);
-                let stats;
-                try {
-                    stats = await fs.stat(fullPath);
-                } catch (e) {
-                    continue;
-                }
-
-                if (stats.isDirectory()) {
-                    const indent = '  '.repeat(currentDepth);
-                    lines.push(`${indent}📁 ${file}/`);
-                    await traverse(fullPath, currentDepth + 1);
-                } else {
-                    const ext = path.extname(file).toLowerCase();
-                    if (ignoreExtensions.includes(ext)) continue;
-
-                    const indent = '  '.repeat(currentDepth);
-                    const sizeKB = (stats.size / 1024).toFixed(1);
-                    lines.push(`${indent}📄 ${file} (${sizeKB} KB)`);
-                }
-            }
-        }
-
-        await traverse(workspacePath);
-
-        if (lines.length > limitFiles) {
-            lines = lines.slice(0, limitFiles);
-            lines.push('  ... [and more files, use grep_workspace_search to find more]');
-        }
-
-        cachedCodebaseMap = lines.join('\n');
-        lastScanTime = Date.now();
-        lastWorkspacePath = workspacePath;
-    } catch (err) {
-        // Safe silent error recovery
-    } finally {
-        isScanning = false;
-    }
-}
-
-function generateCodebaseMap(workspacePath, maxDepth = 4) {
-    if (!workspacePath || !fs.existsSync(workspacePath)) {
-        return "Workspace directory not found or not specified.";
-    }
-
-    const now = Date.now();
-    
-    // Nếu chưa có cache hoặc người dùng vừa đổi Workspace, kích hoạt quét nền và trả về thông báo chờ
-    if (!cachedCodebaseMap || lastWorkspacePath !== workspacePath) {
-        runBackgroundWorkspaceScan(workspacePath, maxDepth);
-        return "Codebase structure is being analyzed in background. Please wait a moment...";
-    }
-
-    // Nếu cache đã quá hạn, kích hoạt quét nền cập nhật lại một cách bất đồng bộ
-    if (now - lastScanTime > SCAN_CACHE_TIMEOUT) {
-        runBackgroundWorkspaceScan(workspacePath, maxDepth);
-    }
-
-    return cachedCodebaseMap;
-}
-
 function getSystemInstruction(persona, historyLite, interestData, notebook, example, chatMode = "neuro", projectKnowledge = null, config = null) {
-    // 1. CHẶN VÀ ĐIỀU HƯỚNG BẤT KỲ GHI ĐÈ ĐẶC VỤ / SWARM NÀO ĐỂ TĂNG HIỆU SUẤT TRUYỀN TẢI CHỈ THỊ
     if (config && config.overrideSystemInstruction) {
         return config.overrideSystemInstruction;
     }
@@ -172,7 +63,6 @@ function getSystemInstruction(persona, historyLite, interestData, notebook, exam
     const regularName = notebook?.user?.regularname || "User";
     const relationship = notebook?.user?.relationship || "friend";
 
-    // Tự động nạp tri thức dự án nếu không truyền rõ ràng
     let activeProjectKnowledge = projectKnowledge;
     if (!activeProjectKnowledge) {
         activeProjectKnowledge = getProjectKnowledgeSync();
@@ -191,29 +81,6 @@ function getSystemInstruction(persona, historyLite, interestData, notebook, exam
                        `--------------------------------------------------\n`;
     }
 
-    let codingModePart = "";
-    try {
-        // TỐI ƯU HÓA: Sử dụng trực tiếp config nạp từ bộ nhớ RAM thay vì fs.readJsonSync liên tục trên đĩa cứng
-        const configData = config || stateManager?.getState()?.config;
-
-        if (configData && configData.coding_mode_active && configData.workspace_path) {
-            const codebaseMap = generateCodebaseMap(configData.workspace_path);
-            codingModePart = `\n\n--- PROFESSIONAL CODING MODE ACTIVE ---\n` +
-                             `You are operating in Professional Coding Mode.\n` +
-                             `Current Workspace Directory: "${configData.workspace_path}"\n` +
-                             `Below is the thin structure map of the user's active codebase:\n` +
-                             `\`\`\`\n${codebaseMap}\n\`\`\`\n` +
-                             `Rules for Coding Mode:\n` +
-                             `1. You have access to filesystem MCP tools (like read_workspace_file, write_workspace_file, patch_workspace_file, and grep_workspace_search).\n` +
-                             `2. Do NOT hallucinate the content of any file. If you need to see the exact implementation, structure, or content of a file in the workspace, ALWAYS call the read_workspace_file tool.\n` +
-                             `3. When writing code, provide precise, clean, production-ready implementation.\n` +
-                             `4. If you write code that modifies a file, you can propose edits or use write_workspace_file / patch_workspace_file tools directly to apply the changes.\n` +
-                             `--------------------------------------------------\n`;
-        }
-    } catch (err) {
-        // Safe fallback
-    }
-
     const baseInstruction = `You are ${persona.name}, a personal companion of ${regularName}. User prefer to be called ${relationship}.
 Your goal is to become a supportive partner and useful assistant.
 
@@ -225,7 +92,7 @@ This is your persona detail:
  - Speaking Style: ${persona.speaking_style}
  - Core Directive: ${persona.core_directive}
  - Memory Focus: ${persona.memory_focus}
- - Long-term Goals: ${persona.long_term_goals}${projectPart}${codingModePart}
+ - Long-term Goals: ${persona.long_term_goals}${projectPart}
 
 Here's a summary of past conversations you've had:
 ${historyLite.overallSummary != "" ? historyLite.overallSummary : "Not have yet"}
@@ -416,7 +283,6 @@ function getProactiveMessagePrompt(persona, historyLite, interestData, notebook,
     const regularName = notebook?.user?.regularname || "User";
     const relationship = notebook?.user?.relationship || "friend";
 
-    // Nạp tự động bối cảnh dự án để tạo tin nhắn proactive khớp ngữ cảnh
     const activeProjectKnowledge = getProjectKnowledgeSync();
     let projectPart = "";
     if (activeProjectKnowledge && activeProjectKnowledge.knowledge && activeProjectKnowledge.knowledge.summary) {
@@ -504,7 +370,7 @@ Rules:
 }
 
 function getSwarmCoderPrompt(coderAgent, swarmQuery) {
-    const projectStringHandler = require('../../utils/projectStringHandler.js');
+    const projectStringHandler = require('../../utils/config/projectStringHandler.js');
     return `Bạn là đặc vụ chuyên trách: ${coderAgent.name} (${projectStringHandler.getString('swarmCoderRole')}).
 Chỉ dẫn hoạt động của bạn: ${coderAgent.systemPrompt}
 
@@ -514,7 +380,7 @@ Hãy xây dựng giải pháp và viết mã nguồn thật chi tiết, tối ư
 }
 
 function getSwarmReviewerPrompt(reviewerAgent, swarmQuery, coderDraft) {
-    const projectStringHandler = require('../../utils/projectStringHandler.js');
+    const projectStringHandler = require('../../utils/config/projectStringHandler.js');
     return `Bạn là đặc vụ chuyên trách phản biện: ${reviewerAgent.name} (${projectStringHandler.getString('swarmReviewerRole')}).
 Chỉ dẫn hoạt động của bạn: ${reviewerAgent.systemPrompt}
 
@@ -546,7 +412,7 @@ ${reviewerCritique}
 
 Hãy tiến hành tổng hợp toàn bộ phiên thảo luận. Khắc phục tất cả những lỗi/vấn đề mà đặc vụ Reviewer đã chỉ ra để hoàn thiện bản thảo từ Coder thành một giải pháp tối ưu, hoàn mỹ nhất có thể. Hãy trình bày cấu trúc rõ ràng:
 1. **Tổng hợp & Cải tiến**: Tóm tắt các điểm lỗi đã được phát hiện và cách nhóm đặc vụ đã thống nhất sửa đổi.
-2. **Giải pháp Tối ưu Cuối cùng**: Cung cấp mã nguồn hoặc tài liệu giải pháp hoàn chỉnh đã được tinh chỉnh triệt để.
+2. **Giải pháp Tối ưu Cuối cùng**: Cung cấp mã nguồn hoặc tài liệu giải pháp hoàn chỉnh đã được tinh chỉnh triệt me.
 3. **Điểm sáng Kỹ thuật**: Giải thích tại sao giải pháp cuối cùng này tối ưu vượt trội hơn bản phác thảo đầu tiên.`;
 }
 

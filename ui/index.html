@@ -32,12 +32,13 @@
             </div>
             
             <div class="sidebar-history-container">
-                <div class="section-title">Past Conversations</div>
+                <div id="sidebar-section-title" class="section-title">Past Conversations</div>
                 <div id="sidebar-history-list"></div>
             </div>
             
             <div class="sidebar-footer">
                 <button class="tab-button active" data-tab="chat">💬 Chat Window</button>
+                <button class="tab-button" data-tab="coding">💻 Coding Mode</button>
                 <button class="tab-button" data-tab="config">⚙ File Config</button>
             </div>
         </nav>
@@ -50,7 +51,6 @@
                 <div id="chat-top-bar">
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <span id="active-chat-title">New Conversation</span>
-                        <span id="coding-mode-badge" class="badge" style="display: none; background-color: #2f80ed; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; font-family: sans-serif;">💻 Coding Mode</span>
                     </div>
                     <span id="token-count">0 tokens</span>
                 </div>
@@ -73,6 +73,84 @@
 
                         <textarea id="chat-input" rows="1" placeholder="Type your message or drag-drop files here..."></textarea>
                         <button id="send-button">➤</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Coding Mode Tab -->
+            <div id="coding" class="tab-content">
+                <!-- Overview / Cards Page -->
+                <div id="coding-overview-page" style="display: flex; flex-direction: column; height: 100%;">
+                    <div class="coding-overview-header" style="display: flex; justify-content: space-between; align-items: center; padding: 15px 20px; border-bottom: 1px solid rgba(255,255,255,0.1);">
+                        <div>
+                            <h2 style="margin: 0; font-size: 18px;">💻 Coding Mode Sessions</h2>
+                            <p style="margin: 4px 0 0 0; font-size: 12px; opacity: 0.7;">Select a session or create a new workspace to begin coding.</p>
+                        </div>
+                        <button id="new-coding-session-btn" class="sidebar-button primary" style="width: auto; padding: 8px 16px;">＋ New Coding Session</button>
+                    </div>
+                    <div id="coding-cards-container" class="coding-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; padding: 20px; overflow-y: auto; flex: 1;">
+                        <!-- Dynamic Coding Session Cards (Area 2) -->
+                    </div>
+                </div>
+
+                <!-- AI Studio Style Workspace Page -->
+                <div id="coding-workspace-page" style="display: none; height: 100%; flex-direction: column;">
+                    <div class="coding-top-bar" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; background: rgba(0,0,0,0.2); border-bottom: 1px solid rgba(255,255,255,0.1);">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <button id="coding-back-btn" class="turn-btn" style="padding: 6px 12px; cursor: pointer;">← Back to Sessions</button>
+                            <span id="coding-active-title" style="font-weight: bold; font-size: 15px;">Coding Session</span>
+                            <span class="badge" style="background-color: #2f80ed; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold;">💻 Coding Studio</span>
+                        </div>
+                        <div>
+                            <span id="coding-token-count" style="font-size: 12px; opacity: 0.8;">0 tokens</span>
+                        </div>
+                    </div>
+
+                    <!-- AI Studio 2-Column Split Workspace -->
+                    <div style="display: flex; flex: 1; overflow: hidden;">
+                        <!-- Left Panel: System Instruction / Workspace Config -->
+                        <div style="width: 280px; min-width: 250px; border-right: 1px solid rgba(255,255,255,0.1); padding: 15px; overflow-y: auto; background: rgba(0,0,0,0.15); display: flex; flex-direction: column; gap: 12px;">
+                            <h4 style="margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; opacity: 0.8;">System Instruction</h4>
+                            <textarea id="coding-system-prompt" rows="5" style="width: 100%; background: rgba(0,0,0,0.3); color: inherit; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px; padding: 8px; font-size: 12px; resize: vertical;" placeholder="System prompt for coding agent..."></textarea>
+
+                            <h4 style="margin: 8px 0 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; opacity: 0.8;">Allowed Directory</h4>
+                            <div style="display: flex; gap: 5px;">
+                                <input type="text" id="coding-allowed-dir" placeholder="e.g. D:\Projects\my-app" style="flex: 1; background: rgba(0,0,0,0.3); color: inherit; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px; padding: 6px; font-size: 12px;">
+                                <button id="coding-browse-dir-btn" style="padding: 4px 8px; cursor: pointer; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.1); color: inherit; border-radius: 4px;">📂</button>
+                            </div>
+
+                            <h4 style="margin: 8px 0 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; opacity: 0.8;">Session Notes</h4>
+                            <textarea id="coding-session-notes" rows="5" style="width: 100%; background: rgba(0,0,0,0.3); color: inherit; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px; padding: 8px; font-size: 12px; resize: vertical;" placeholder="Goals, reminders, or context notes..."></textarea>
+
+                            <button id="coding-save-meta-btn" class="sidebar-button primary" style="margin-top: 10px; width: 100%; padding: 8px;">Save Settings</button>
+                        </div>
+
+                        <!-- Center / Main Panel: Code Preview & Chat Stream -->
+                        <div style="flex: 1; display: flex; flex-direction: column; overflow: hidden;">
+                            <div style="display: flex; border-bottom: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.1);">
+                                <button class="coding-tab-sub-btn active" data-subtab="chat-stream" style="padding: 8px 16px; background: transparent; border: none; color: inherit; border-bottom: 2px solid #2f80ed; cursor: pointer; font-weight: bold;">💬 Chat Stream</button>
+                                <button class="coding-tab-sub-btn" data-subtab="code-preview" style="padding: 8px 16px; background: transparent; border: none; color: inherit; cursor: pointer;">👁 Preview / Code View</button>
+                            </div>
+
+                            <!-- Subtab: Chat Stream -->
+                            <div id="coding-subtab-chat-stream" class="coding-subtab-content" style="flex: 1; display: flex; flex-direction: column; overflow: hidden;">
+                                <div id="coding-chat-window" class="chat-window" style="flex: 1; overflow-y: auto; padding: 15px;"></div>
+                                <div class="chat-input-wrap">
+                                    <div class="chat-input-area">
+                                        <textarea id="coding-chat-input" rows="1" placeholder="Type prompt or engineering instructions..."></textarea>
+                                        <button id="coding-send-button">➤</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Subtab: Code / Preview Workspace -->
+                            <div id="coding-subtab-code-preview" class="coding-subtab-content" style="display: none; flex: 1; padding: 20px; overflow-y: auto;">
+                                <div style="background: rgba(0,0,0,0.2); border: 1px dashed rgba(255,255,255,0.2); border-radius: 8px; padding: 40px; text-align: center; color: #888;">
+                                    <h3>Code & Workspace Preview Panel</h3>
+                                    <p>Interactive code editor and live application preview workspace (stub ready for custom feature implementation).</p>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -105,21 +183,6 @@
                 <select id="right-pane-model-select">
                     <!-- Nạp động qua JS dựa trên các khoá của model_param.json -->
                 </select>
-            </div>
-
-            <div class="right-pane-group" style="display: flex; align-items: center; justify-content: space-between; margin-top: 15px;">
-                <label for="coding-mode-toggle" style="cursor: pointer; font-weight: bold; margin-bottom: 0;">💻 Coding Mode</label>
-                <input type="checkbox" id="coding-mode-toggle" style="width: auto; cursor: pointer;">
-            </div>
-
-            <div id="coding-mode-settings" style="display: none; margin-top: 10px;">
-                <div class="right-pane-group">
-                    <label for="workspace-path-input">Workspace Path</label>
-                    <div style="display: flex; gap: 5px;">
-                        <input type="text" id="workspace-path-input" placeholder="D:\Projects\my-app" style="flex: 1;">
-                        <button id="browse-workspace-btn" style="padding: 2px 8px; cursor: pointer; border: 1px solid #ccc; background: #e1e1e1; border-radius: 4px;">📂</button>
-                    </div>
-                </div>
             </div>
 
             <hr class="pane-divider">
@@ -158,10 +221,10 @@
         <canvas id="live2d-canvas"></canvas>
     </div>
 
-    <!-- HTML TEMPLATES FOR DYNAMIC DOM GENERATION (Prevents Memory Leaks and Layout Thrashing) -->
+    <!-- HTML TEMPLATES FOR DYNAMIC DOM GENERATION -->
     <template id="tmpl-chat-message">
         <div class="message">
-            <div class="swarm-agent-badge" style="display: none; font-size: 10px; font-weight: bold; color: var(--accent-primary, #5865f2); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; padding: 2px 6px; border-radius: 4px; background: rgba(88, 101, 242, 0.1); display: inline-block;"></div>
+            <div class="swarm-agent-badge" style="display: none; font-size: 10px; font-weight: bold; color: var(--accent-primary, #5865f2); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; padding: 2px 6px; border-radius: 4px; background: rgba(88, 101, 242, 0.1);"></div>
             <div class="thought-container" style="display: none;">
                 <div class="thought-header"></div>
                 <div class="thought-content"></div>
@@ -203,12 +266,29 @@
     </template>
 
     <template id="tmpl-history-item">
-        <div class="sidebar-history-item">
+        <div class="sidebar-history-item" draggable="true">
             <span class="sidebar-history-title"></span>
             <div class="item-actions">
                 <button class="action-btn btn-rename">✏️</button>
                 <button class="action-btn btn-delete">🗑️</button>
                 <select class="action-btn move-select" style="width: 30px;"></select>
+            </div>
+        </div>
+    </template>
+
+    <template id="tmpl-coding-card">
+        <div class="coding-card" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; justify-content: space-between;">
+            <div>
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px;">
+                    <h3 class="coding-card-title" style="margin: 0; font-size: 15px; color: #fff;">Coding Session</h3>
+                    <span class="coding-card-date" style="font-size: 11px; opacity: 0.6;">Recently</span>
+                </div>
+                <div class="coding-card-dir" style="font-size: 11px; color: #2f80ed; font-family: monospace; margin-bottom: 8px; word-break: break-all;">📁 No directory set</div>
+                <p class="coding-card-note" style="font-size: 12px; opacity: 0.7; margin: 0 0 12px 0; max-height: 40px; overflow: hidden; text-overflow: ellipsis;">No notes provided.</p>
+            </div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 10px;">
+                <button class="turn-btn btn-open-coding" style="padding: 4px 10px; cursor: pointer;">🚀 Open Studio</button>
+                <button class="turn-btn btn-delete-coding" style="padding: 4px 8px; cursor: pointer;">🗑️</button>
             </div>
         </div>
     </template>

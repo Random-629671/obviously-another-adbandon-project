@@ -1,9 +1,9 @@
 const BaseProvider = require('./baseProvider.js');
-const log = require('../../utils/logger.js');
+const log = require('../../utils/core/logger.js');
 const { GoogleGenAI } = require('@google/genai');
 const promptGen = require('../../data/prompt/promptGen.js');
-const modelParamsHandler = require('../../utils/modelParamsHandler.js');
-const projectConstantsHandler = require('../../utils/projectConstantsHandler');
+const modelParamsHandler = require('../../utils/config/modelParamsHandler.js');
+const projectConstantsHandler = require('../../utils/config/projectConstantsHandler.js');
 
 const defaultDailySummarySchema = {
     type: 'OBJECT',
@@ -55,6 +55,7 @@ class GeminiProvider extends BaseProvider {
         this.state = null;
         this.dailySummarySchema = defaultDailySummarySchema;
         this.overallSummarySchema = defaultOverallSummarySchema;
+        // Need to re-define because gemini use different schema than OpenAI-compatitive's one.
     }
 
     async init(config, state, toolList) {
@@ -74,12 +75,11 @@ class GeminiProvider extends BaseProvider {
     }
 
     async sendMessage(prompt, historyTurns = [], onChunk = null) {
-        log.debug(`Gemini sendMessage requested. Prompt: ${JSON.stringify(prompt)}`);
+        log.debug('Gemini sendMessage requested', { promptCount: prompt?.length, historyCount: historyTurns?.length });
         try {
             const constants = projectConstantsHandler.getConstantsSync();
-            const chatMode = this.state.config.chatMode || constants.defaults?.chatMode || "neuro";
+            const chatMode = this.state.config.chatMode || constants.defaults?.chatMode || "normal";
             
-            // Truyền trực tiếp config từ RAM vào getSystemInstruction để ngăn đọc ổ đĩa đồng bộ liên tục
             const ins = promptGen.getSystemInstruction(
                 this.state.persona,
                 this.state.historyLite,
@@ -401,7 +401,7 @@ class GeminiProvider extends BaseProvider {
             let role = turn.role === "model" ? "model" : turn.role;
             
             if (turn.toolResult) {
-                role = "tool"; 
+                role = "function"; 
             } else if (role === "system") {
                 role = "user";
             }
@@ -426,7 +426,7 @@ class GeminiProvider extends BaseProvider {
                     });
                 });
             }
-            else if (role === "tool" && turn.toolResult) {
+            else if ((role === "function" || role === "tool") && turn.toolResult) {
                 let resObj = {};
                 try {
                     resObj = JSON.parse(turn.toolResult.text);
@@ -442,8 +442,7 @@ class GeminiProvider extends BaseProvider {
                         response: resObj
                     }
                 });
-            }
-            else {
+            } else {
                 const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
                 if (turnAttachments && turnAttachments.length > 0) {
                     for (const att of turnAttachments) {
@@ -454,13 +453,24 @@ class GeminiProvider extends BaseProvider {
                                     data: att.data
                                 }
                             });
-                        } else if (att.type === 'video' && isMultimodal && att.data) {
-                            parts.push({
-                                inlineData: {
-                                    mimeType: att.mimeType || "video/mp4",
-                                    data: att.data
-                                }
-                            });
+                        } else if (att.type === 'video' && isMultimodal) {
+                            if (att.frames && att.frames.length > 0) {
+                                att.frames.forEach(frame => {
+                                    parts.push({
+                                        inlineData: {
+                                            mimeType: frame.mimeType || "image/jpeg",
+                                            data: frame.base64
+                                        }
+                                    });
+                                });
+                            } else if (att.data) {
+                                parts.push({
+                                    inlineData: {
+                                        mimeType: att.mimeType || "video/mp4",
+                                        data: att.data
+                                    }
+                                });
+                            }
                         } else if (att.type === 'text' && att.data) {
                             parts.push({
                                 text: `--- ATTACHED FILE: ${att.name || 'Unnamed Code'} ---\n${att.data}\n--- END OF ATTACHED FILE ---`
@@ -468,7 +478,6 @@ class GeminiProvider extends BaseProvider {
                         }
                     }
                 }
-
                 if (textContent) {
                     parts.push({ text: textContent });
                 }

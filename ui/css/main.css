@@ -1,0 +1,65 @@
+body, html { 
+    margin: 0; 
+    padding: 0; 
+    font-family: var(--font-main); 
+    height: 100vh; 
+    width: 100vw;
+    overflow: hidden; 
+    background-color: var(--bg-secondary); 
+    color: var(--text-normal); 
+}
+
+.container { 
+    display: flex; 
+    height: 100vh; 
+    width: 100vw; 
+    overflow: hidden;
+}
+
+.main-content { 
+    flex-grow: 1; 
+    display: flex; 
+    flex-direction: column; 
+    min-width: 0; 
+    height: 100vh;
+    overflow: hidden;
+    position: relative;
+}
+.main-content.drag-over-active { 
+    outline: 2px dashed var(--accent-primary); 
+    outline-offset: -4px; 
+    background: rgba(88, 101, 242, 0.02); 
+}
+
+.tab-content { 
+    display: none; 
+    padding: 20px; 
+    flex-grow: 1; 
+    height: 100%;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden; 
+    box-sizing: border-box; 
+}
+
+/* FIX BỐ CỤC: Bổ sung flex-direction: column để các thành phần xếp chồng chiều dọc */
+.tab-content.active {
+    display: flex;
+    flex-direction: column; 
+}
+
+/* CUSTOM SCROLLBAR */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.15);
+    border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.3);
+}

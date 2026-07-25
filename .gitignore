@@ -24,3 +24,9 @@ externalFunction
 
 tmp
 
+lib
+
+codebase*
+package-lock.json
+projectfile.js
+t*.md

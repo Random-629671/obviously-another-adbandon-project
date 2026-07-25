@@ -1,6 +1,53 @@
-const log = require('../../utils/logger.js');
+const log = require('../../utils/core/logger.js');
 
 class BaseProvider {
+    static defaultDailySummarySchema = {
+        type: "object",
+        properties: {
+            summary: { type: "string" },
+            interests: { type: "array", items: { type: "string" } },
+            sentiment: {
+                type: "object",
+                properties: {
+                    tone: { type: "string" },
+                    reaction: { type: "string" }
+                },
+                required: ["tone", "reaction"],
+                additionalProperties: false
+            },
+            improvementRoom: { type: "array", items: { type: "string" } },
+            openloop: { type: "array", items: { type: "string" } }
+        },
+        required: ["summary", "interests", "sentiment", "improvementRoom", "openloop"],
+        additionalProperties: false
+    };
+
+    static defaultOverallSummarySchema = {
+        type: "object",
+        properties: {
+            overallSummary: { type: "string" },
+            overallInterests: { type: "array", items: { type: "string" } },
+            overallSentiment: {
+                type: "object",
+                properties: {
+                    overall_tone: { type: "string" },
+                    recent_reaction: { type: "string" }
+                },
+                required: ["overall_tone", "recent_reaction"],
+                additionalProperties: false
+            },
+            improvementRoom: { type: "array", items: { type: "string" } },
+            overallOpenloop: { type: "array", items: { type: "string" } }
+        },
+        required: ["overallSummary", "overallInterests", "overallSentiment", "improvementRoom", "overallOpenloop"],
+        additionalProperties: false
+    };
+
+    constructor() {
+        this.dailySummarySchema = BaseProvider.dailySummarySchema;
+        this.overallSummarySchema = BaseProvider.overallSummarySchema;
+    }
+
     async init(config, state, toolList) {
         throw new Error("init() must be implemented by the provider class");
     }
@@ -25,10 +72,6 @@ class BaseProvider {
         return "";
     }
 
-    /**
-     * Thuật toán sửa đổi chuỗi JSON phòng thủ tối ưu (Robust JSON Repair)
-     * Sử dụng duyệt chuỗi một lượt (one-pass char processing) bền bỉ để sửa đổi cấu trúc đứt gãy
-     */
     repairJSONString(jsonStr) {
         let repaired = "";
         let openBraces = 0;
