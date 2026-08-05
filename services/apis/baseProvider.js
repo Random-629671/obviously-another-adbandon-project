@@ -141,43 +141,74 @@ class BaseProvider {
 
     /**
      * Định vị khối JSON cân bằng ngoặc nhọn thực tế (Balanced Braces Matching)
-     * Ngăn chặn lỗi cắt nhầm dấu ngoặc nhọn nằm ở văn bản tự do bên ngoài khối JSON
+     * Thiết kế thông minh rà soát tất cả dấu ngoặc mở '{' để lọc khối JSON Companion chính xác nhất,
+     * tránh nhận nhầm các ký tự ngoặc nhọn đơn lẻ trong chuỗi văn bản tự do trước đó.
      */
     findBalancedJSONObject(str) {
-        const firstBrace = str.indexOf('{');
-        if (firstBrace === -1) return null;
+        const braceIndices = [];
+        for (let i = 0; i < str.length; i++) {
+            if (str[i] === '{') {
+                braceIndices.push(i);
+            }
+        }
 
-        let braceCount = 0;
-        let inString = false;
-        let escapeNext = false;
+        let bestBlock = null;
 
-        for (let i = firstBrace; i < str.length; i++) {
-            const char = str[i];
-            if (escapeNext) {
-                escapeNext = false;
-                continue;
-            }
-            if (char === '\\') {
-                escapeNext = true;
-                continue;
-            }
-            if (char === '"') {
-                inString = !inString;
-                continue;
-            }
-            if (!inString) {
-                if (char === '{') {
-                    braceCount++;
-                } else if (char === '}') {
-                    braceCount--;
-                    if (braceCount === 0) {
-                        return str.slice(firstBrace, i + 1);
+        for (const startIndex of braceIndices) {
+            let braceCount = 0;
+            let inString = false;
+            let escapeNext = false;
+            let foundBalanced = false;
+            let blockContent = null;
+
+            for (let i = startIndex; i < str.length; i++) {
+                const char = str[i];
+                if (escapeNext) {
+                    escapeNext = false;
+                    continue;
+                }
+                if (char === '\\') {
+                    escapeNext = true;
+                    continue;
+                }
+                if (char === '"') {
+                    inString = !inString;
+                    continue;
+                }
+                if (!inString) {
+                    if (char === '{') {
+                        braceCount++;
+                    } else if (char === '}') {
+                        braceCount--;
+                        if (braceCount === 0) {
+                            blockContent = str.slice(startIndex, i + 1);
+                            foundBalanced = true;
+                            break;
+                        }
                     }
                 }
             }
+
+            if (foundBalanced && blockContent) {
+                // Ưu tiên khối JSON chứa các thuộc tính đặc trưng của Companion Response
+                if (blockContent.includes('"overallTone"') || blockContent.includes('"segments"')) {
+                    return blockContent;
+                }
+                if (!bestBlock || blockContent.length > bestBlock.length) {
+                    bestBlock = blockContent;
+                }
+            }
         }
-        // Fallback: Trả về phần còn lại từ dấu mở ngoặc đầu tiên nếu bị ngắt cụt giữa chừng
-        return str.slice(firstBrace);
+
+        if (bestBlock) return bestBlock;
+
+        // Fallback: Nếu không khớp khối cân bằng hoàn hảo nào, dùng dấu '{' đầu tiên đến hết chuỗi
+        const firstBrace = str.indexOf('{');
+        if (firstBrace !== -1) {
+            return str.slice(firstBrace);
+        }
+
+        return null;
     }
 
     cleanAndParseJSON(rawText, fallbackObj = null) {
@@ -350,7 +381,7 @@ class BaseProvider {
                     if (!delta) return;
 
                     const content = delta.content || "";
-                    const reasoning = delta.reasoning_content || "";
+                    const reasoning = delta.reasoning_content || delta.reasoning || "";
                     
                     if (reasoning) {
                         onChunk(reasoning, true);

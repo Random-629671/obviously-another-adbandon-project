@@ -2,6 +2,9 @@ const fileManager = require('../../utils/core/fileMng.js');
 const log = require('../../utils/core/logger.js');
 const projectConstantsHandler = require('../../utils/config/projectConstantsHandler.js');
 const projectStringHandler = require('../../utils/config/projectStringHandler.js');
+const fs = require('fs-extra');
+const path = require('path');
+
 let state = {};
 
 async function loadInitState() {
@@ -10,26 +13,52 @@ async function loadInitState() {
     await projectConstantsHandler.loadConstants();
     await projectStringHandler.loadStrings();
 
-    state.persona = await fileManager.readPersona();
     state.historyLite = await fileManager.readHistoryLite();
     state.interestData = await fileManager.readInterestData();
     state.notebook = await fileManager.readNotebook();
     state.example = await fileManager.readExample();
     state.config = await fileManager.readConfig();
-    log.info("Initial state loaded.");
 
-    if (!state.persona) {
-        log.alert("Persona configuration missing!");
-        // Ném ngoại lệ để Main Process bắt được và thực hiện tắt an toàn
-        throw new Error("Persona configuration missing! Please ensure persona.json is present in the data/prompt directory.");
+    // Xác định Persona động từ Config
+    const activePersonaPath = state.config?.activePersona;
+    if (activePersonaPath === 'none') {
+        state.persona = null;
+        log.info("No Persona mode enabled. Operating with system-generic AI instruction.");
+    } else {
+        const targetPath = activePersonaPath 
+            ? path.resolve(__dirname, '../../', activePersonaPath)
+            : path.resolve(__dirname, '../../data/prompt/persona.json');
+
+        if (await fs.pathExists(targetPath)) {
+            state.persona = await fs.readJson(targetPath);
+            log.info(`Active Persona successfully loaded from: ${targetPath}`);
+        } else {
+            log.warn(`Persona file not found at ${targetPath}. Falling back to default data/prompt/persona.json.`);
+            state.persona = await fileManager.readPersona();
+        }
     }
+    
+    log.info("Initial state loaded.");
 }
 
 async function reloadState(key) {
     log.info(`Reloading state '${key}'...`);
     switch (key) {
         case 'persona':
-            state.persona = await fileManager.readPersona();
+            const activePersonaPath = state.config?.activePersona;
+            if (activePersonaPath === 'none') {
+                state.persona = null;
+            } else {
+                const targetPath = activePersonaPath 
+                    ? path.resolve(__dirname, '../../', activePersonaPath)
+                    : path.resolve(__dirname, '../../data/prompt/persona.json');
+
+                if (await fs.pathExists(targetPath)) {
+                    state.persona = await fs.readJson(targetPath);
+                } else {
+                    state.persona = await fileManager.readPersona();
+                }
+            }
             break;
         case 'historyLite':
             state.historyLite = await fileManager.readHistoryLite();

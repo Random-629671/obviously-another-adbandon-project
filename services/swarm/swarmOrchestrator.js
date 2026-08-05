@@ -60,6 +60,7 @@ async function executeSwarm({
 
     const state = stateManager.getState();
     const originalSystemPrompt = state.config.overrideSystemInstruction;
+    const originalActiveAgentKey = state.config.activeAgentKey;
 
     const turns = sessionScope.getTurns();
     const historyTurns = turns.slice(0, turns.length - 1);
@@ -75,7 +76,8 @@ async function executeSwarm({
                 sendChatMessageToUI,
                 isSessionActive,
                 initialTurnsCount,
-                historyTurns
+                historyTurns,
+                originalSystemPrompt
             });
         } else if (flowConfig.type === "unstructured") {
             await executeUnstructuredSwarm({
@@ -102,7 +104,7 @@ async function executeSwarm({
         }
     } finally {
         state.config.overrideSystemInstruction = originalSystemPrompt;
-        state.config.activeAgentKey = null;
+        state.config.activeAgentKey = originalActiveAgentKey;
         globalState.clearStreaming(runId);
         sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
     }

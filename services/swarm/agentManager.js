@@ -11,6 +11,7 @@ async function ensureDefaultAgents() {
         await fs.ensureDir(SKILLS_DIR);
     } catch (err) {
         log.alert(`[AgentManager] Lỗi khởi tạo thư mục đặc vụ: ${err.message}`);
+        throw err;
     }
 }
 
@@ -19,22 +20,34 @@ async function getAgent(agentKey) {
     const agentPath = path.join(AGENTS_DIR, `${agentKey}.json`);
     if (await fs.pathExists(agentPath)) {
         try {
-            return await fs.readJson(agentPath);
+            const agentData = await fs.readJson(agentPath);
+            if (!agentData || !agentData.name) {
+                throw new Error(`Mẫu cấu hình đặc vụ '${agentKey}' thiếu thuộc tính bắt buộc 'name'.`);
+            }
+            return agentData;
         } catch (e) {
-            log.warn(`[AgentManager] Không thể đọc cấu hình của '${agentKey}': ${e.message}`);
+            log.alert(`[AgentManager] Không thể đọc hoặc parse JSON của đặc vụ '${agentKey}': ${e.message}`);
+            throw e;
         }
     }
-    return DEFAULT_AGENTS[agentKey];
+    throw new Error(`[AgentManager] Không tìm thấy tệp cấu hình của đặc vụ tại đường dẫn: ${agentPath}`);
 }
 
 function getAgentSync(agentKey) {
     const agentPath = path.join(AGENTS_DIR, `${agentKey}.json`);
     if (fs.existsSync(agentPath)) {
         try {
-            return fs.readJsonSync(agentPath);
-        } catch (e) {}
+            const agentData = fs.readJsonSync(agentPath);
+            if (!agentData || !agentData.name) {
+                throw new Error(`Mẫu cấu hình đặc vụ Sync '${agentKey}' thiếu thuộc tính bắt buộc 'name'.`);
+            }
+            return agentData;
+        } catch (e) {
+            log.alert(`[AgentManager] Không thể đọc hoặc parse JSON đồng bộ của đặc vụ '${agentKey}': ${e.message}`);
+            throw e;
+        }
     }
-    return null;
+    throw new Error(`[AgentManager] Không tìm thấy tệp cấu hình của đặc vụ (Sync) tại đường dẫn: ${agentPath}`);
 }
 
 async function getAgentSystemPrompt(agentKey) {
@@ -49,7 +62,8 @@ async function getAgentSystemPrompt(agentKey) {
             log.info(`[AgentManager] Đã nạp thành công bộ kỹ năng (skill) từ file Markdown cho đặc vụ '${agentKey}'.`);
         }
     } catch (err) {
-        log.warn(`[AgentManager] Không thể nạp file skill của đặc vụ '${agentKey}': ${err.message}`);
+        log.alert(`[AgentManager] Không thể nạp file skill của đặc vụ '${agentKey}': ${err.message}`);
+        throw err;
     }
     return systemPrompt;
 }

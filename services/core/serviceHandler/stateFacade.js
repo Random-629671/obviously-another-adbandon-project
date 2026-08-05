@@ -7,6 +7,7 @@ const mcpHandler = require('../mcpHandler.js');
 const projectConstantsHandler = require('../../../utils/config/projectConstantsHandler.js');
 const orchestrator = require('../orchestrator.js');
 const agentManager = require('../../swarm/agentManager.js');
+const codingManager = require('../../coding/codingManager.js');
 
 let currentSession = null;
 let uiCallback = null;
@@ -63,6 +64,11 @@ async function initializeService() {
     const state = stateManager.getState();
     const constants = projectConstantsHandler.getConstantsSync();
     
+    // Tự động khởi tạo Git cấu trúc nhánh nếu đang ở trong chế độ Coding Mode
+    codingManager.initWorkspaceGit().catch(err => {
+        log.warn("[stateFacade] Failed to initialize Git in workspace during startup:", err);
+    });
+
     const provider = state.config?.provider || constants.defaults?.provider || "gemini";
     log.info(`Initializing generalized service with provider: ${provider}`);
 
@@ -104,6 +110,11 @@ function setActiveSession(sessionId, sessionData, filename = null) {
     if (sessionData && sessionData.turns) {
         currentSession.turns = sessionData.turns;
     }
+
+    // Tự động kích hoạt kiểm tra/khởi tạo Git khi người dùng chuyển đổi phiên làm việc
+    codingManager.initWorkspaceGit().catch(err => {
+        log.warn("[stateFacade] Failed to initialize Git in workspace on session activation:", err);
+    });
 }
 
 module.exports = {

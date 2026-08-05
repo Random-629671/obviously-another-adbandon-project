@@ -1,3 +1,5 @@
+import { setStreamingState } from '../chat/chatState.js';
+
 export const UIElements = {
     tabs: document.querySelectorAll('.tab-button'),
     contents: document.querySelectorAll('.tab-content'),
@@ -10,6 +12,17 @@ export const UIElements = {
     configView: document.getElementById('config-view'),
     configSaveButton: document.getElementById('config-save-button'),
 };
+
+export function refreshUIElements() {
+    UIElements.chatWindow = document.querySelector('.chat-window');
+    UIElements.chatInput = document.getElementById('chat-input');
+    UIElements.sendButton = document.getElementById('send-button');
+    UIElements.configDropdown = document.getElementById('config-file-dropdown');
+    UIElements.configView = document.getElementById('config-view');
+    UIElements.configSaveButton = document.getElementById('config-save-button');
+    UIElements.recordButton = document.getElementById('record-button');
+    UIElements.stopRecordButton = document.getElementById('stop-record-button');
+}
 
 export function escapeHTML(str) {
     if (!str) return '';
@@ -139,8 +152,12 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
 
     if (bubble.querySelector('.edit-textarea')) return;
 
-    const currentWidth = bubble.offsetWidth;
-    bubble.style.width = `${currentWidth}px`;
+    // Khóa trạng thái nhập liệu chính để tránh xung đột thao tác khi chỉnh sửa
+    setStreamingState(true);
+
+    // Đảm bảo bong bóng chỉnh sửa luôn có chiều rộng tối thiểu hợp lý
+    const editWidth = Math.max(300, bubble.offsetWidth);
+    bubble.style.width = `${editWidth}px`;
 
     const textarea = document.createElement('textarea');
     textarea.className = 'edit-textarea';
@@ -174,6 +191,8 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
                 bubble.style.width = '';
                 textarea.remove();
                 editActionsContainer.remove();
+                // Giải phóng trạng thái khóa ô nhập chính
+                setStreamingState(false);
             }
         }
     };
@@ -205,7 +224,10 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
                 editActionsContainer.remove();
 
                 if (window.chatActions && window.chatActions.rerun) {
+                    // Rerun sẽ tự động quản lý khóa và khởi động lại luồng stream
                     window.chatActions.rerun(index);
+                } else {
+                    setStreamingState(false);
                 }
             }
         }
@@ -220,6 +242,8 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
         textarea.remove();
         editActionsContainer.remove();
         if (textNode) textNode.style.display = 'block';
+        // Giải phóng trạng thái khóa khi hủy bỏ
+        setStreamingState(false);
     };
 
     editActionsContainer.appendChild(applyBtn);

@@ -77,7 +77,7 @@ export function switchToNewChatScreen() {
     }
     const titleEl = document.getElementById('active-chat-title');
     if (titleEl) {
-        titleEl.textContent = (window.getString && window.getString('newChatTitle')) || 'New Conversation';
+        titleEl.textContent = (window.getString && window.getString('newChatTitle'));
     }
     document.querySelectorAll('.sidebar-history-item').forEach(el => el.classList.remove('active'));
     const tokenCounter = document.getElementById('token-count');

@@ -1,22 +1,13 @@
-import { UIElements } from './uiMng.js';
-
 let isInitialized = false;
+let currentSection = 'config';
+let activePersonaPath = '';
 
-async function loadConfigFilesDropdown() {
-    const files = await window.electronAPI.getConfigFiles();
-    UIElements.configDropdown.innerHTML = '';
-    files.forEach(file => {
-        const option = document.createElement('option');
-        option.value = file;
-        option.textContent = file;
-        UIElements.configDropdown.appendChild(option);
-    });
-    if (files.length > 0) {
-        displayConfigContent(files[0]);
-    }
-}
+const sectionFiles = {
+    config: 'config.json',
+    constants: 'projectConstants.json',
+    notebook: 'notebook.json'
+};
 
-// ĐỆ QUY HIỂN THỊ TRƯỜNG DỮ LIỆU CON LỒNG NHAU TRÊN CẤU HÌNH FILE CONFIG
 function renderRecursiveConfigFields(obj, container, path = []) {
     Object.keys(obj).forEach(key => {
         const val = obj[key];
@@ -65,65 +56,189 @@ function renderRecursiveConfigFields(obj, container, path = []) {
     });
 }
 
-async function displayConfigContent(filename) {
-    UIElements.configView.innerHTML = 'Loading...';
-    const data = await window.electronAPI.getConfigFile(filename);
-    UIElements.configView.innerHTML = '';
+async function loadActiveSection() {
+    const container = document.getElementById('config-view');
+    if (!container) return;
 
-    if (!data) {
-        UIElements.configView.innerHTML = 'Error loading config file.';
+    container.innerHTML = '<div style="color: var(--text-muted);">Loading configurations...</div>';
+
+    if (currentSection === 'persona') {
+        await renderPersonaManager(container);
+    } else {
+        const filename = sectionFiles[currentSection];
+        const data = await window.electronAPI.getConfigFile(filename);
+        container.innerHTML = '';
+
+        if (!data) {
+            container.innerHTML = '<div style="color: #ff3333; padding: 10px;">Error loading configuration data.</div>';
+            return;
+        }
+
+        renderRecursiveConfigFields(data, container);
+    }
+}
+
+async function renderPersonaManager(container) {
+    container.innerHTML = '';
+
+    // 1. Lấy danh sách các tệp Persona khả dụng và trạng thái active hiện tại
+    const personas = await window.electronAPI.getAvailablePersonas();
+    const sysConfig = await window.electronAPI.getConfigFile('config.json');
+    const currentPersonaPath = sysConfig?.activePersona || 'data/prompt/persona.json';
+
+    // Tạo khối lựa chọn Persona
+    const selectorContainer = document.createElement('div');
+    selectorContainer.className = 'persona-selector-container';
+
+    const titleLabel = document.createElement('div');
+    titleLabel.className = 'config-sidebar-section-title';
+    titleLabel.textContent = 'Active Persona File Selection';
+    selectorContainer.appendChild(titleLabel);
+
+    const row = document.createElement('div');
+    row.className = 'persona-selector-row';
+
+    const select = document.createElement('select');
+    select.id = 'persona-file-select';
+
+    // Thêm tuỳ chọn "Không có Persona"
+    const optNone = document.createElement('option');
+    optNone.value = 'none';
+    optNone.textContent = '🚫 No Persona (Support/Generic Mode)';
+    if (currentPersonaPath === 'none') optNone.selected = true;
+    select.appendChild(optNone);
+
+    // Điền các file persona quét được
+    personas.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.path;
+        opt.textContent = `🎭 ${p.name}`;
+        if (currentPersonaPath === p.path) opt.selected = true;
+        select.appendChild(opt);
+    });
+
+    row.appendChild(select);
+    selectorContainer.appendChild(row);
+    container.appendChild(selectorContainer);
+
+    // Vùng hiển thị cấu trúc nội dung của Persona được chọn
+    const personaEditArea = document.createElement('div');
+    personaEditArea.id = 'persona-editor-fields';
+    container.appendChild(personaEditArea);
+
+    select.addEventListener('change', async (e) => {
+        const selectedPath = e.target.value;
+        activePersonaPath = selectedPath;
+        renderPersonaFields(selectedPath, personaEditArea);
+    });
+
+    activePersonaPath = currentPersonaPath;
+    renderPersonaFields(currentPersonaPath, personaEditArea);
+}
+
+async function renderPersonaFields(personaPath, container) {
+    container.innerHTML = '';
+    if (personaPath === 'none') {
+        container.innerHTML = '<div style="color: var(--text-muted); font-style: italic; padding: 15px; border: 1px dashed rgba(255,255,255,0.1); border-radius: 6px; text-align: center;">No Persona mode activated. The system instruction generator will skip assistant bio details.</div>';
         return;
     }
 
-    renderRecursiveConfigFields(data, UIElements.configView);
+    const data = await window.electronAPI.getConfigFile(personaPath);
+    if (!data) {
+        container.innerHTML = '<div style="color: #ff3333; padding: 10px;">Failed to load properties of the selected persona file.</div>';
+        return;
+    }
+
+    renderRecursiveConfigFields(data, container, [personaPath]);
 }
 
 async function saveChanges() {
-    const filename = UIElements.configDropdown.value;
-    if (!filename) return;
+    const saveBtn = document.getElementById('config-save-button');
+    saveBtn.textContent = 'Saving...';
 
-    const inputs = UIElements.configView.querySelectorAll('.config-value-input');
-    const data = {};
+    if (currentSection === 'persona') {
+        const selectEl = document.getElementById('persona-file-select');
+        const selectedPersonaPath = selectEl ? selectEl.value : 'none';
 
-    inputs.forEach(input => {
-        const keyPath = JSON.parse(input.dataset.keyPath);
-        let value = input.value;
-        
-        if (input.type === 'checkbox') {
-            value = input.checked;
-        } else if (input.tagName.toLowerCase() === 'textarea') {
-            try {
-                value = JSON.parse(value);
-            } catch (e) {}
+        // 1. Lưu đường dẫn active mới vào config.json
+        const sysConfig = await window.electronAPI.getConfigFile('config.json');
+        sysConfig.activePersona = selectedPersonaPath;
+        await window.electronAPI.saveConfigFile({ filename: 'config.json', data: sysConfig });
+
+        // 2. Chỉnh sửa chi tiết thuộc tính của Persona file nếu không phải 'none'
+        if (selectedPersonaPath !== 'none') {
+            const inputs = document.querySelectorAll('#persona-editor-fields .config-value-input');
+            const personaData = {};
+
+            inputs.forEach(input => {
+                const fullPath = JSON.parse(input.dataset.keyPath);
+                const fieldsPath = fullPath.slice(1); // Bỏ qua phần tử đầu tiên (đường dẫn tệp)
+                let value = input.value;
+
+                if (input.type === 'checkbox') {
+                    value = input.checked;
+                } else if (input.tagName.toLowerCase() === 'textarea') {
+                    try { value = JSON.parse(value); } catch (e) {}
+                } else {
+                    if (value !== "" && typeof value === 'string' && value.trim() !== "" && !isNaN(value)) {
+                        const num = Number(value);
+                        if (Number.isSafeInteger(num) || !isNaN(num)) {
+                            value = num;
+                        }
+                    }
+                }
+                setNestedValue(personaData, fieldsPath, value);
+            });
+
+            const res = await window.electronAPI.saveConfigFile({ filename: selectedPersonaPath, data: personaData });
+            if (res.success) {
+                saveBtn.textContent = 'Saved!';
+            } else {
+                saveBtn.textContent = 'Save Failed!';
+            }
         } else {
-            // Kiểm tra tính toàn vẹn của chuỗi và kiểu số an toàn
-            if (value !== "" && typeof value === 'string' && value.trim() !== "" && !isNaN(value)) {
-                const num = Number(value);
-                if (Number.isSafeInteger(num) || !isNaN(num)) {
-                    value = num;
+            saveBtn.textContent = 'Saved Path!';
+        }
+    } else {
+        // Lưu cấu hình file JSON thông thường
+        const filename = sectionFiles[currentSection];
+        const inputs = document.querySelectorAll('#config-view .config-value-input');
+        const data = {};
+
+        inputs.forEach(input => {
+            const keyPath = JSON.parse(input.dataset.keyPath);
+            let value = input.value;
+
+            if (input.type === 'checkbox') {
+                value = input.checked;
+            } else if (input.tagName.toLowerCase() === 'textarea') {
+                try { value = JSON.parse(value); } catch (e) {}
+            } else {
+                if (value !== "" && typeof value === 'string' && value.trim() !== "" && !isNaN(value)) {
+                    const num = Number(value);
+                    if (Number.isSafeInteger(num) || !isNaN(num)) {
+                        value = num;
+                    }
                 }
             }
-        }
-        
-        setNestedValue(data, keyPath, value);
-    });
+            setNestedValue(data, keyPath, value);
+        });
 
-    UIElements.configSaveButton.textContent = 'Saving...';
-    const result = await window.electronAPI.saveConfigFile({ filename, data });
-    
-    if (result.success) {
-        UIElements.configSaveButton.textContent = 'Saved!';
-    } else {
-        UIElements.configSaveButton.textContent = 'Save Failed!';
+        const result = await window.electronAPI.saveConfigFile({ filename, data });
+        if (result.success) {
+            saveBtn.textContent = 'Saved!';
+        } else {
+            saveBtn.textContent = 'Save Failed!';
+        }
     }
-    setTimeout(() => { UIElements.configSaveButton.textContent = 'Save Changes'; }, 2000);
+
+    setTimeout(() => { saveBtn.textContent = 'Save Changes'; }, 2000);
 }
 
 function setNestedValue(obj, path, value) {
     let current = obj;
     for (let i = 0; i < path.length - 1; i++) {
         const part = path[i];
-        // Bộ lọc dọn sạch các thuộc tính nhạy cảm để ngăn chặn Prototype Pollution
         if (part === '__proto__' || part === 'constructor' || part === 'prototype') {
             return; 
         }
@@ -136,16 +251,34 @@ function setNestedValue(obj, path, value) {
     }
 }
 
+function setupConfigSidebar() {
+    const sidebarItems = document.querySelectorAll('.config-sidebar-list li');
+    sidebarItems.forEach(item => {
+        item.addEventListener('click', () => {
+            sidebarItems.forEach(i => i.classList.remove('active'));
+            item.classList.add('active');
+            currentSection = item.dataset.section;
+
+            const titleEl = document.getElementById('config-editor-title');
+            if (titleEl) {
+                titleEl.textContent = item.textContent.trim();
+            }
+
+            loadActiveSection();
+        });
+    });
+}
+
 export function initConfig() {
     if (isInitialized) return;
 
-    loadConfigFilesDropdown();
+    setupConfigSidebar();
+    loadActiveSection();
 
-    UIElements.configDropdown.addEventListener('change', (e) => {
-        displayConfigContent(e.target.value);
-    });
-
-    UIElements.configSaveButton.addEventListener('click', saveChanges);
+    const saveBtn = document.getElementById('config-save-button');
+    if (saveBtn) {
+        saveBtn.addEventListener('click', saveChanges);
+    }
 
     isInitialized = true;
 }

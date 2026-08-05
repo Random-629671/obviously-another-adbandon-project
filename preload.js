@@ -78,7 +78,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getActiveSessionTokenCount: () => ipcRenderer.invoke('get-active-session-token-count'),
     activeSummarize: () => ipcRenderer.invoke('active-summarize'),
 
-    /* FIX MARKDOWN: Ép async: false để trả về string đồng bộ, tránh lỗi [object Promise] */
+    getAvailablePersonas: () => ipcRenderer.invoke('get-available-personas'),
+
     markdownToHTML: (text) => {
         if (!text) return "";
         try {

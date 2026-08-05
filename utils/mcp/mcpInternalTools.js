@@ -2,6 +2,7 @@ const fs = require('fs-extra');
 const path = require('path');
 const projectConstantsHandler = require('../config/projectConstantsHandler');
 const log = require('../core/logger.js');
+const stateManager = require('../../services/session/stateManager.js');
 
 const CONFIG_FILE = path.join(__dirname, '../../config.json');
 const NOTEBOOK_FILE = path.join(__dirname, '../../data/prompt/notebook.json');
@@ -120,20 +121,26 @@ const toolDefinitions = [
 
 function getWorkspacePath() {
   try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      const configData = fs.readJsonSync(CONFIG_FILE);
-      if (configData.coding_mode_active && configData.workspace_path) {
-        return configData.workspace_path;
-      }
+    const state = stateManager.getState();
+    if (state.config && state.config.coding_mode_active && state.config.workspace_path) {
+      return state.config.workspace_path;
     }
   } catch (e) {
-    log.warn("[mcpInternalTools] Lỗi khi đọc file config cho workspace path:", e);
+    log.warn("[mcpInternalTools] Lỗi khi lấy workspace path từ RAM state:", e);
   }
   return null;
 }
 
 function isInternalTool(name) {
-  return toolDefinitions.some(tool => tool.name === name);
+  const workspacePath = getWorkspacePath();
+  const isCodingActive = !!workspacePath;
+  return toolDefinitions.some(tool => {
+    if (tool.name === name) {
+      if (tool.name === 'update_user_notebook') return true;
+      return isCodingActive;
+    }
+    return false;
+  });
 }
 
 // 2. Logic nghiệp vụ thực thi chi tiết của các công cụ
@@ -142,7 +149,7 @@ function handleReadWorkspaceFile(args) {
     const workspacePath = getWorkspacePath();
     if (!workspacePath) {
       const err = new Error("Professional Coding Mode is disabled or active workspace path is not configured.");
-      log.warn("[mcpInternalTools.read_workspace_file] Coding Mode chưa được bật hoặc thiếu workspace_path.");
+      log.warn("[mcpInternalTools.read_workspace_file] Coding Mode chưa được bật.");
       return reject(err);
     }
 
@@ -253,6 +260,88 @@ function handleWriteWorkspaceFile(args) {
   });
 }
 
+/**
+ * Trích xuất ngữ cảnh thông minh khi tìm kiếm khối patch thất bại.
+ * Giúp mô hình sửa lỗi thụt lề, khoảng trắng và chính tả tốt hơn.
+ */
+function findPatchContext(fileContent, searchBlock, relPath) {
+  const fileLines = fileContent.split(/\r?\n/);
+  const searchLinesRaw = searchBlock.split(/\r?\n/);
+  
+  // 1. Kiểm tra khớp linh hoạt (flexible match) bằng cách loại bỏ khoảng trắng / thụt lề
+  const cleanString = (str) => str.replace(/\s+/g, ' ').trim();
+  const searchBlockClean = cleanString(searchBlock);
+  
+  const windowSize = searchLinesRaw.length;
+  let flexibleMatchIndex = -1;
+  
+  if (windowSize > 0 && windowSize <= fileLines.length) {
+    for (let i = 0; i <= fileLines.length - windowSize; i++) {
+      const slice = fileLines.slice(i, i + windowSize).join('\n');
+      if (cleanString(slice) === searchBlockClean) {
+        flexibleMatchIndex = i;
+        break;
+      }
+    }
+  }
+
+  // Nếu tìm thấy khớp linh hoạt, trả về thông báo chi tiết kèm khối code thực tế
+  if (flexibleMatchIndex !== -1) {
+    const actualBlock = fileLines.slice(flexibleMatchIndex, flexibleMatchIndex + windowSize).join('\n');
+    return `The search block was not found due to whitespace or indentation mismatches. However, a similar block was found at line ${flexibleMatchIndex + 1}.\n` +
+           `Here is the EXACT text from the file (lines ${flexibleMatchIndex + 1} to ${flexibleMatchIndex + windowSize}):\n` +
+           `<<<<<<<<\n` +
+           `${actualBlock}\n` +
+           `========\n` +
+           `Please use the EXACT spacing and indentation shown above in your search_block.`;
+  }
+
+  // 2. Cố gắng tìm các dòng lân cận dựa trên một số dòng của searchBlock
+  const significantSearchLines = searchLinesRaw
+    .map((line, idx) => ({ text: line.trim(), originalIndex: idx }))
+    .filter(item => item.text.length > 4); // Chỉ lấy các dòng có nghĩa (độ dài > 4 ký tự)
+
+  let matchedLineIndexInFile = -1;
+  let matchedSearchLineText = "";
+
+  for (const sLine of significantSearchLines) {
+    const idx = fileLines.findIndex(fLine => fLine.trim().includes(sLine.text));
+    if (idx !== -1) {
+      matchedLineIndexInFile = idx;
+      matchedSearchLineText = sLine.text;
+      break;
+    }
+  }
+
+  // Nếu tìm thấy một dòng khớp/gần khớp, trích xuất ngữ cảnh xung quanh dòng đó
+  if (matchedLineIndexInFile !== -1) {
+    const start = Math.max(0, matchedLineIndexInFile - 8);
+    const end = Math.min(fileLines.length, matchedLineIndexInFile + 12);
+    const contextLines = [];
+    
+    for (let i = start; i < end; i++) {
+      const prefix = i === matchedLineIndexInFile ? "-> " : "   ";
+      contextLines.push(`${prefix}${i + 1}: ${fileLines[i]}`);
+    }
+
+    return `The search block was not found in ${relPath}.\n` +
+           `However, we detected a partial match of line "${matchedSearchLineText}" around line ${matchedLineIndexInFile + 1}.\n` +
+           `Here is the surrounding context (lines ${start + 1} to ${end}):\n\n` +
+           `${contextLines.join('\n')}\n\n` +
+           `Please review the spacing, indentation, and exact spelling to formulate a correct search_block.`;
+  }
+
+  // 3. Nếu không có khớp nào cả, trả về 25 dòng đầu tiên
+  const totalLines = fileLines.length;
+  const excerptEnd = Math.min(25, totalLines);
+  const excerpt = fileLines.slice(0, excerptEnd).map((line, idx) => `   ${idx + 1}: ${line}`).join('\n');
+
+  return `The search block was not found in ${relPath}. No partial matches were found.\n` +
+         `Here is an excerpt of the first ${excerptEnd} lines of the file to help you locate the position:\n\n` +
+         `${excerpt}\n\n` +
+         `Please use the "read_workspace_file" tool if you need to inspect the entire file content.`;
+}
+
 function handlePatchWorkspaceFile(args) {
   return new Promise((resolve, reject) => {
     const workspacePath = getWorkspacePath();
@@ -294,13 +383,23 @@ function handlePatchWorkspaceFile(args) {
         return reject(new Error(`Failed to read file: ${err.message}`));
       }
 
-      if (!data.includes(searchBlock)) {
-        const mismatchErr = new Error(`The search block was not found in ${relPath}. Please make sure spacing, indentation, and content match exactly.`);
+      // Chuẩn hóa line endings của search_block và replace_block để khớp với tệp tin (CRLF vs LF)
+      const hasCRLF = data.includes('\r\n');
+      const normalizedSearchBlock = hasCRLF 
+        ? searchBlock.replace(/\r?\n/g, '\r\n') 
+        : searchBlock.replace(/\r?\n/g, '\n');
+      const normalizedReplaceBlock = hasCRLF 
+        ? replaceBlock.replace(/\r?\n/g, '\r\n') 
+        : replaceBlock.replace(/\r?\n/g, '\n');
+
+      if (!data.includes(normalizedSearchBlock)) {
+        const contextErrorMsg = findPatchContext(data, searchBlock, relPath);
+        const mismatchErr = new Error(contextErrorMsg);
         log.warn(`[mcpInternalTools.patch_workspace_file] Khối mã nguồn tìm kiếm không khớp chính xác trong ${relPath}`);
         return reject(mismatchErr);
       }
 
-      const patchedData = data.replace(searchBlock, replaceBlock);
+      const patchedData = data.replace(normalizedSearchBlock, normalizedReplaceBlock);
 
       fs.writeFile(absolutePath, patchedData, 'utf8', (writeErr) => {
         if (writeErr) {
@@ -502,9 +601,23 @@ function handleToolCall(name, args) {
 }
 
 module.exports = {
-  toolDefinitions,
   isInternalTool,
   handleToolCall,
   INTERNAL_SERVER_ID,
   INTERNAL_SERVER_NAME
 };
+
+// Sử dụng Object.defineProperty để lọc động danh sách các công cụ tương thích
+// với trạng thái Coding Mode hiện tại mà không làm hỏng cấu trúc khai báo tĩnh cũ.
+Object.defineProperty(module.exports, 'toolDefinitions', {
+  get: function() {
+    const workspacePath = getWorkspacePath();
+    const isCodingActive = !!workspacePath;
+    return toolDefinitions.filter(tool => {
+      if (tool.name === 'update_user_notebook') return true;
+      return isCodingActive;
+    });
+  },
+  enumerable: true,
+  configurable: true
+});

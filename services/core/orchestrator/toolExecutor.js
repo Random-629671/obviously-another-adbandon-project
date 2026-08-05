@@ -27,20 +27,27 @@ async function executeSingleTool({
     if (previousCall && previousCall.isError) {
         log.warn(`[ToolExecutor] Phát hiện bẫy lặp vô hạn với công cụ '${toolName}' và cùng tham số. Đang dừng vòng lặp.`);
         const warningMsg = projectStringHandler.getString('safeguardLoopDetected', toolName);
-        sendChatMessageToUI([{ tone: "serious", message: warningMsg, agentKey, agentName }], {}, sessionScope);
+        sendChatMessageToUI([{
+            type: "warning",
+            content: warningMsg,
+            meta: { agentKey, agentName }
+        }], {}, sessionScope);
         await sessionScope.addTurn("system", warningMsg, false, [], null, null, swarmMetadata);
         continueLoopObj.value = false;
         return;
     }
 
-    // Hiển thị tiến trình gọi công cụ trên UI Chat
-    const toolCallMsg = projectStringHandler.getString('mcpCalling', toolName, JSON.stringify(args, null, 2));
+    // Hiển thị tiến trình gọi công cụ trên UI Chat qua Structured Envelope
     sendChatMessageToUI([{
-        tone: "mcp-call",
-        message: toolCallMsg,
-        id: callId,
-        agentKey,
-        agentName
+        type: "tool_call",
+        content: "",
+        meta: {
+            callId,
+            toolName,
+            args,
+            agentKey,
+            agentName
+        }
     }], {}, sessionScope);
 
     let toolResultStr = "";
@@ -69,14 +76,16 @@ async function executeSingleTool({
 
     executedToolCalls.push({ name: toolName, argsStr, isError });
 
-    // Hiển thị kết quả công cụ lên UI Chat
-    const toolResultMsg = projectStringHandler.getString('mcpResult', toolName, toolResultStr);
+    // Hiển thị kết quả công cụ lên UI Chat qua Structured Envelope
     sendChatMessageToUI([{
-        tone: "mcp-result",
-        message: toolResultMsg,
-        id: callId,
-        agentKey,
-        agentName
+        type: "tool_result",
+        content: toolResultStr,
+        meta: {
+            callId,
+            toolName,
+            agentKey,
+            agentName
+        }
     }], {}, sessionScope);
 
     // Đồng bộ kết quả vào cơ sở dữ liệu lịch sử hội thoại dưới dạng System Turn
@@ -86,11 +95,8 @@ async function executeSingleTool({
         text: toolResultStr
     };
 
-    if (isNeuro) {
-        await sessionScope.addTurn("system", `[Tool ${toolName} returned: ${toolResultStr}]`, false, [], null, toolResultPayload, swarmMetadata);
-    } else {
-        await sessionScope.addTurn("system", toolResultMsg, false, [], null, toolResultPayload, swarmMetadata);
-    }
+    // Nghiêm cấm chèn tiền tố Markdown thô khi ghi xuống Turns lưu trữ
+    await sessionScope.addTurn("system", toolResultStr, false, [], null, toolResultPayload, swarmMetadata);
 }
 
 module.exports = {

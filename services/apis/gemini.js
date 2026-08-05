@@ -55,7 +55,6 @@ class GeminiProvider extends BaseProvider {
         this.state = null;
         this.dailySummarySchema = defaultDailySummarySchema;
         this.overallSummarySchema = defaultOverallSummarySchema;
-        // Need to re-define because gemini use different schema than OpenAI-compatitive's one.
     }
 
     async init(config, state, toolList) {

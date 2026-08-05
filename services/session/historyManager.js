@@ -5,16 +5,15 @@ const fs = require('fs-extra');
 const { nanoid } = require('nanoid');
 
 function sanitizeSessionTurns(turns) {
-    let filtered = turns.filter(turn => !turn.metadata?.isSwarmInternal);
-
+    // Không lọc isSwarmInternal ở đây để tránh việc xóa tin nhắn khác làm mất log Swarm trên disk
     const sanitized = [];
-    for (let i = 0; i < filtered.length; i++) {
-        const turn = filtered[i];
+    for (let i = 0; i < turns.length; i++) {
+        const turn = turns[i];
         if (turn.role === 'system' && turn.toolResult) {
             let hasMatchingCall = false;
             for (let j = i - 1; j >= 0; j--) {
-                if (filtered[j].role === 'model' && filtered[j].toolCalls) {
-                    const match = filtered[j].toolCalls.some(tc => tc.id === turn.toolResult.id || tc.name === turn.toolResult.name);
+                if (turns[j].role === 'model' && turns[j].toolCalls) {
+                    const match = turns[j].toolCalls.some(tc => tc.id === turn.toolResult.id || tc.name === turn.toolResult.name);
                     if (match) {
                         hasMatchingCall = true;
                         break;
@@ -79,6 +78,11 @@ async function branchSession(filename, turnIndex) {
 async function deleteTurn(filename, turnIndex, currentSession = null) {
     log.info(`Deleting turn index ${turnIndex} inside session: ${filename}`);
     try {
+        // Đồng bộ khẩn cấp RAM xuống disk trước khi tiến hành đọc file để tránh mất dữ liệu
+        if (currentSession && typeof currentSession.flushImmediately === 'function') {
+            await currentSession.flushImmediately();
+        }
+
         const sessionData = await fileManager.readHistorySession(filename);
         if (!sessionData || !sessionData.turns) return { success: false, error: "Session data not found." };
 
@@ -88,27 +92,20 @@ async function deleteTurn(filename, turnIndex, currentSession = null) {
         let startIdx = turnIndex;
         let endIdx = turnIndex;
 
-        if (targetTurn.role === 'model' && !targetTurn.isThought) {
-            let idx = turnIndex - 1;
-            while (idx >= 0 && sessionData.turns[idx].role === 'model' && sessionData.turns[idx].isThought) {
-                startIdx = idx;
-                idx--;
+        if (targetTurn.role === 'model') {
+            // Đi ngược lại để gom toàn bộ khối model (ví dụ: turn suy nghĩ + turn văn bản phản hồi thông thường)
+            while (startIdx > 0 && sessionData.turns[startIdx - 1].role === 'model') {
+                startIdx--;
             }
-        }
-
-        const toolCallIds = new Set((targetTurn.toolCalls || []).map(tc => tc.id).filter(Boolean));
-        
-        let idx = turnIndex + 1;
-        while (idx < sessionData.turns.length) {
-            const nextTurn = sessionData.turns[idx];
-            if (nextTurn.role === 'system' && nextTurn.toolResult) {
-                if (toolCallIds.size === 0 || toolCallIds.has(nextTurn.toolResult.id) || toolCallIds.has(nextTurn.toolResult.name)) {
-                    endIdx = idx;
-                    idx++;
-                    continue;
-                }
+            // Đi xuôi để gom toàn bộ các lượt gọi và kết quả công cụ kế tiếp thuộc về lượt trả lời này
+            while (endIdx < sessionData.turns.length - 1 && sessionData.turns[endIdx + 1].role !== 'user') {
+                endIdx++;
             }
-            break;
+        } else if (targetTurn.role === 'user') {
+            // Gom toàn bộ khối câu hỏi và các phản hồi tương ứng của model cho tới khi chạm câu hỏi của user tiếp theo
+            while (endIdx < sessionData.turns.length - 1 && sessionData.turns[endIdx + 1].role !== 'user') {
+                endIdx++;
+            }
         }
 
         const deleteCount = endIdx - startIdx + 1;
@@ -139,6 +136,11 @@ async function deleteTurn(filename, turnIndex, currentSession = null) {
 async function editTurn(filename, turnIndex, newText, currentSession = null) {
     log.info(`Editing turn index ${turnIndex} inside session: ${filename}`);
     try {
+        // Đồng bộ khẩn cấp RAM xuống disk trước khi tiến hành đọc file để tránh mất dữ liệu
+        if (currentSession && typeof currentSession.flushImmediately === 'function') {
+            await currentSession.flushImmediately();
+        }
+
         const sessionData = await fileManager.readHistorySession(filename);
         if (!sessionData || !sessionData.turns) return { success: false, error: "Session data not found." };
 

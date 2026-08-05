@@ -15,14 +15,23 @@ export function requestStreamRender() {
         
         if (!chatState.streamingBubble) return;
         
+        const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
+        let hasContent = false;
+        let hasNormalContent = false;
+        
         const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
         if (activeMsgText && chatState.streamingBubble._accumulatedText !== undefined) {
             if (activeMsgText.textContent === "...") {
                 activeMsgText.textContent = "";
             }
-            activeMsgText.innerHTML = markdownToHTML(chatState.streamingBubble._accumulatedText);
-            if (chatState.streamingBubble._accumulatedText.startsWith("[ERROR]")) {
-                chatState.streamingBubble.classList.add('error');
+            const currentText = chatState.streamingBubble._accumulatedText;
+            if (currentText.trim()) {
+                activeMsgText.innerHTML = markdownToHTML(currentText);
+                activeMsgText.style.display = 'block';
+                hasContent = true;
+                hasNormalContent = true;
+            } else {
+                activeMsgText.style.display = 'none'; // Ẩn phần văn bản khi chưa có nội dung để tránh hiển thị bong bóng trống
             }
         }
         
@@ -30,6 +39,7 @@ export function requestStreamRender() {
         if (thoughtContainer && chatState.streamingBubble._accumulatedThoughts !== undefined) {
             if (chatState.streamingBubble._accumulatedThoughts.trim()) {
                 thoughtContainer.style.display = 'block';
+                hasContent = true;
                 const headerEl = thoughtContainer.querySelector('.thought-header');
                 if (headerEl && !headerEl.textContent) {
                     headerEl.textContent = window.getString('thinkingProcess') || 'THINKING PROCESS';
@@ -39,6 +49,13 @@ export function requestStreamRender() {
                     thoughtContent.innerHTML = markdownToHTML(chatState.streamingBubble._accumulatedThoughts);
                 }
             }
+        }
+        
+        // Cập nhật hiển thị của bong bóng chat dựa trên việc có nội dung (text hoặc thoughts) hay chưa
+        if (bubble) {
+            const isThoughtInsideBubble = thoughtContainer && bubble.contains(thoughtContainer);
+            const shouldShowBubble = hasNormalContent || (isThoughtInsideBubble && chatState.streamingBubble._accumulatedThoughts?.trim());
+            bubble.style.display = shouldShowBubble ? 'block' : 'none';
         }
         
         const chatWindow = UIElements.chatWindow;
@@ -61,7 +78,7 @@ export function handleStreamingChunk(seg) {
         }
     }
 
-    if (seg.tone === "swarm-step") {
+    if (seg.type === "swarm_step") {
         updateSwarmStreamChunk(seg);
         if (seg.isFinal) {
             setStreamingState(false);
@@ -70,19 +87,32 @@ export function handleStreamingChunk(seg) {
         return;
     }
 
-    if (seg.tone === "mcp-call" || seg.tone === "mcp-result") {
-        addChatMessage('bot', seg.message, null, "", null, [], seg.id, null, null, seg.agentKey ? { isSwarmInternal: true, agentKey: seg.agentKey, agentName: seg.agentName } : null);
+    if (seg.type === "tool_call" || seg.type === "tool_result") {
+        addChatMessage('bot', seg);
         return;
     }
 
-    if (!chatState.streamingBubble && (seg.message || seg.isThought)) {
-        chatState.streamingBubble = addChatMessage('bot', '');
+    const hasMessage = seg.content && seg.content !== "...";
+    if (!chatState.streamingBubble && (hasMessage || seg.type === "thought")) {
+        chatState.streamingBubble = addChatMessage('bot', { type: "text", content: "" });
         chatState.streamingBubble._accumulatedText = "";
         chatState.streamingBubble._accumulatedThoughts = "";
+        
+        // Mặc định ẩn message-text của bong bóng mới tạo khi bắt đầu stream
+        const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
+        if (activeMsgText) {
+            activeMsgText.style.display = 'none';
+        }
+        
+        // Mặc định ẩn luôn chat-bubble để tránh hiển thị một bong bóng xám trống rỗng khi chưa có text/thoughts
+        const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
+        if (bubble) {
+            bubble.style.display = 'none';
+        }
     }
 
-    if (seg.message && seg.message !== "...") {
-        if (seg.isThought) {
+    if (seg.content && seg.content !== "...") {
+        if (seg.type === "thought") {
             let thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
             if (thoughtContainer) {
                 thoughtContainer.style.display = 'block';
@@ -94,14 +124,18 @@ export function handleStreamingChunk(seg) {
             if (!chatState.streamingBubble._accumulatedThoughts) {
                 chatState.streamingBubble._accumulatedThoughts = "";
             }
-            chatState.streamingBubble._accumulatedThoughts += seg.message;
+            chatState.streamingBubble._accumulatedThoughts += seg.content;
             requestStreamRender();
         } else {
             if (chatState.streamingBubble) {
-                if (seg.tone === "serious" || seg.message.startsWith("[ERROR]")) {
+                if (seg.type === "error") {
                     chatState.streamingBubble.classList.add('error');
+                } else if (seg.type === "warning") {
+                    chatState.streamingBubble.classList.add('warning');
+                } else if (seg.type === "info") {
+                    chatState.streamingBubble.classList.add('info');
                 }
-                chatState.streamingBubble._accumulatedText += seg.message;
+                chatState.streamingBubble._accumulatedText += seg.content;
                 requestStreamRender();
             }
         }
@@ -117,18 +151,32 @@ export function handleStreamingChunk(seg) {
             const timeSpan = chatState.streamingBubble.querySelector('.time');
             if (timeSpan) timeSpan.textContent = new Date().toLocaleTimeString();
 
+            const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
             const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
+            const thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
+
             if (activeMsgText) {
                 const finalContent = chatState.streamingBubble._accumulatedText || "";
-                if (!finalContent.trim()) {
+                const hasThoughtsContent = chatState.streamingBubble._accumulatedThoughts && chatState.streamingBubble._accumulatedThoughts.trim().length > 0;
+                
+                // Chỉ xóa bong bóng nếu cả nội dung văn bản và nội dung suy nghĩ đều rỗng
+                if (!finalContent.trim() && !hasThoughtsContent) {
                     chatState.streamingBubble.remove();
                 } else {
-                    activeMsgText.innerHTML = markdownToHTML(finalContent);
-                    addCopyButtons(activeMsgText);
+                    const isThoughtInsideBubble = thoughtContainer && bubble && bubble.contains(thoughtContainer);
+                    const shouldShowBubble = (finalContent.trim().length > 0) || (isThoughtInsideBubble && hasThoughtsContent);
+                    if (bubble) bubble.style.display = shouldShowBubble ? 'block' : 'none'; // Đảm bảo hiển thị bong bóng rõ ràng chỉ khi cần thiết
+                    
+                    if (finalContent.trim()) {
+                        activeMsgText.innerHTML = markdownToHTML(finalContent);
+                        addCopyButtons(activeMsgText);
+                        activeMsgText.style.display = 'block';
+                    } else {
+                        activeMsgText.style.display = 'none';
+                    }
                 }
             }
 
-            const thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
             if (thoughtContainer) {
                 if (chatState.streamingBubble._accumulatedThoughts && chatState.streamingBubble._accumulatedThoughts.trim()) {
                     thoughtContainer.style.display = 'block';

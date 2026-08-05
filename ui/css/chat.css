@@ -427,6 +427,7 @@
 
 .edit-textarea {
     width: 100% !important;
+    min-width: 280px;
     min-height: 160px;
     resize: vertical;
     font-family: inherit;

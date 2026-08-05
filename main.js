@@ -80,16 +80,66 @@ app.whenReady().then(async () => {
 let isCleanedUp = false;
 
 app.on('before-quit', async (e) => {
-    if (!isCleanedUp && chatbotService) {
-        e.preventDefault(); // Ngăn chặn thoát mặc định để dọn dẹp bất đồng bộ an toàn
-        log.warn("Shutting down gracefully...");
-        try {
-            //await chatbotService.summarizeAndAnalyze();
-        } catch (err) {
-            log.alert("Error during shutdown analysis", err);
+    if (!isCleanedUp) {
+        e.preventDefault(); // Ngăn chặn thoát mặc định để thực hiện dọn dẹp bất đồng bộ an toàn
+        
+        const localLog = log || console;
+        if (typeof localLog.warn === 'function') {
+            localLog.warn("Shutting down gracefully...");
+        } else {
+            console.log("Shutting down gracefully...");
         }
+
+        try {
+            // Đồng bộ toàn bộ dữ liệu của các phiên lịch sử đang hoạt động xuống đĩa cứng
+            const Session = require('./services/session/session.js');
+            if (Session && Session.activeSessions && Session.activeSessions.size > 0) {
+                const message = `Flushing ${Session.activeSessions.size} active session(s) before quit...`;
+                if (typeof localLog.info === 'function') {
+                    localLog.info(message);
+                } else {
+                    console.log(message);
+                }
+
+                for (const session of Session.activeSessions) {
+                    try {
+                        // Chờ tác vụ đồng bộ của mỗi phiên hoàn thành hoàn toàn
+                        await session.flushImmediately();
+                    } catch (sessionErr) {
+                        const errMsg = `Error flushing session ${session.sessionId} during shutdown:`;
+                        if (typeof localLog.alert === 'function') {
+                            localLog.alert(errMsg, sessionErr);
+                        } else {
+                            console.error(errMsg, sessionErr);
+                        }
+                    }
+                }
+            }
+        } catch (err) {
+            const errMsg = "Error during shutdown session flush:";
+            if (typeof localLog.alert === 'function') {
+                localLog.alert(errMsg, err);
+            } else {
+                console.error(errMsg, err);
+            }
+        }
+
+        try {
+            // Thực hiện dọn dẹp phân tích đóng/tắt dịch vụ nếu có
+            if (chatbotService && typeof chatbotService.cleanup === 'function') {
+                await chatbotService.cleanup();
+            }
+        } catch (err) {
+            const errMsg = "Error during chatbot service cleanup:";
+            if (typeof localLog.alert === 'function') {
+                localLog.alert(errMsg, err);
+            } else {
+                console.error(errMsg, err);
+            }
+        }
+
         isCleanedUp = true;
-        app.quit(); // Thực hiện thoát thực tế sau khi hoàn thành
+        app.quit(); // Thoát ứng dụng sau khi hoàn tất dọn dẹp
     }
 });
 

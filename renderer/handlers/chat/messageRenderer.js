@@ -17,12 +17,12 @@ export async function processSegment(segments) {
         if (seg.isFinal) {
             setStreamingState(false);
         }
-        if (seg.tone === "swarm-step") {
+        if (seg.type === "swarm_step") {
             updateSwarmStreamChunk(seg);
             continue;
         }
-        if (seg.tone === "thinking" || seg.isThought) {
-            thoughts += seg.message;
+        if (seg.type === "thought") {
+            thoughts += seg.content;
         } else {
             normalMessages.push(seg);
         }
@@ -39,38 +39,25 @@ export async function processSegment(segments) {
 
     let isFirstSegment = true;
     for (const seg of normalMessages) {
-        const isMcp = seg.tone === "mcp-call" || seg.tone === "mcp-result" || 
-                      (typeof seg.message === "string" && (seg.message.startsWith('🛠️') || seg.message.startsWith('📥')));
+        const isMcp = seg.type === "tool_call" || seg.type === "tool_result";
 
         if (isMcp) {
-            addChatMessage('bot', seg.message, null, thoughts, null, [], seg.id, null, null, seg.agentKey ? { isSwarmInternal: true, agentKey: seg.agentKey, agentName: seg.agentName } : null);
+            addChatMessage('bot', seg, null, thoughts);
             thoughts = ""; 
             continue;
         }
 
         if (!chatState.wrappingbubble) {
-            let classificationClass = "";
-            if (seg.message && seg.message.startsWith("[ERROR]")) classificationClass = "error";
-            else if (seg.message && seg.message.startsWith("[WARNING]")) classificationClass = "warning";
-            else if (seg.message && seg.message.startsWith("[INFO]")) classificationClass = "info";
-
-            chatState.wrappingbubble = addChatMessage('bot', '', null, thoughts);
+            chatState.wrappingbubble = addChatMessage('bot', { type: seg.type, content: "" }, null, thoughts);
             thoughts = ""; 
             
-            if (classificationClass) {
-                chatState.wrappingbubble.classList.add(classificationClass);
-            }
-
             const simulatedDelay = seg.delay !== undefined ? seg.delay : 0;
             if (simulatedDelay > 0) {
                 await delay(simulatedDelay);
             }
         }
 
-        let cleanText = seg.message || "";
-        if (cleanText.startsWith("[ERROR]")) cleanText = cleanText.replace("[ERROR]", "").trim();
-        else if (cleanText.startsWith("[WARNING]")) cleanText = cleanText.replace("[WARNING]", "").trim();
-        else if (cleanText.startsWith("[INFO]")) cleanText = cleanText.replace("[INFO]", "").trim();
+        let cleanText = seg.content || "";
 
         if (seg.tone && window.triggerLive2DEmotion) {
             window.triggerLive2DEmotion(seg.tone);

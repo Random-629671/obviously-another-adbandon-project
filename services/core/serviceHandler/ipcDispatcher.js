@@ -64,14 +64,23 @@ function registerIpcHandlers(mainWindow) {
         }
 
         if (!userMessage || (typeof userMessage === 'string' && !userMessage.trim())) {
-            mainWindow.webContents.send('bot-response', { type: 'error', message: projectStringHandler.getString('errCatchFailed') || "Văn bản không hợp lệ." });
+            mainWindow.webContents.send('bot-response', {
+                type: 'error',
+                content: projectStringHandler.getString('errCatchFailed') || "Văn bản không hợp lệ.",
+                meta: {}
+            });
             return;
         }
 
         try {
             const logMsg = typeof userMessage === 'string' ? userMessage : userMessage.message;
             log.info(`User: ${logMsg}`);
-            mainWindow.webContents.send('bot-response', { type: 'bot', message: '...' });
+            mainWindow.webContents.send('bot-response', {
+                type: 'text',
+                content: '...',
+                isChunk: true,
+                meta: {}
+            });
 
             await chatbotService.sendMessage(userMessage);
 
@@ -81,7 +90,11 @@ function registerIpcHandlers(mainWindow) {
             isUserSent = true;
         } catch (err) {
             log.alert("Error handling send-message IPC:", err);
-            mainWindow.webContents.send('bot-response', { type: 'error', message: err.message || "Lỗi xử lý hệ thống backend." });
+            mainWindow.webContents.send('bot-response', {
+                type: 'error',
+                content: err.message || "Lỗi xử lý hệ thống backend.",
+                meta: {}
+            });
         }
     });
 
@@ -105,25 +118,80 @@ function registerIpcHandlers(mainWindow) {
         return fileManager.getConfigFiles();
     });
 
-    ipcMain.handle('get-config-file', (event, filename) => {
+    // Cải tiến: Hỗ trợ đọc thông minh các file cấu hình nâng cấp (notebook, constants...) qua tệp/đường dẫn tương đối
+    ipcMain.handle('get-config-file', async (event, filename) => {
         log.debug(`IPC invoke 'get-config-file' for: ${filename}`);
+        const basename = path.basename(filename);
+
+        if (basename === 'projectConstants.json') {
+            const targetPath = path.resolve(__dirname, '../../../data/projectConstants.json');
+            return fs.readJson(targetPath);
+        } else if (basename === 'notebook.json') {
+            const targetPath = path.resolve(__dirname, '../../../data/prompt/notebook.json');
+            return fs.readJson(targetPath);
+        } else if (filename.startsWith('data/prompt/') || filename.startsWith('data/unused/')) {
+            // Đọc trực tiếp các tệp persona theo đường dẫn tương đối an toàn
+            const resolvedPath = path.resolve(__dirname, '../../../', filename);
+            if (await fs.pathExists(resolvedPath)) {
+                return fs.readJson(resolvedPath);
+            }
+        }
         return fileManager.readConfigFile(filename);
     });
 
     ipcMain.handle('save-config-file', async (event, { filename, data }) => {
         log.debug(`IPC invoke 'save-config-file' for: ${filename}`);
-        const result = await fileManager.writeConfigFile(filename, data);
-        
-        if (filename === 'config.json') {
+        let result = { success: false };
+        const basename = path.basename(filename);
+        const stateManager = require('../../session/stateManager.js');
+
+        // Phân tuyến ghi dữ liệu tuỳ chỉnh
+        if (basename === 'projectConstants.json') {
+            const targetPath = path.resolve(__dirname, '../../../data/projectConstants.json');
             try {
-                const stateManager = require('../../session/stateManager.js');
+                await fs.writeJson(targetPath, data, { spaces: 4 });
+                await stateManager.reloadState('constants');
+                result = { success: true };
+            } catch (err) {
+                log.alert("Failed to write custom projectConstants", err);
+            }
+        } else if (basename === 'notebook.json') {
+            const targetPath = path.resolve(__dirname, '../../../data/prompt/notebook.json');
+            try {
+                await fs.writeJson(targetPath, data, { spaces: 4 });
+                await stateManager.reloadState('notebook');
+                result = { success: true };
+            } catch (err) {
+                log.alert("Failed to write custom notebook", err);
+            }
+        } else if (filename.startsWith('data/prompt/') || filename.startsWith('data/unused/')) {
+            const resolvedPath = path.resolve(__dirname, '../../../', filename);
+            try {
+                await fs.ensureDir(path.dirname(resolvedPath));
+                await fs.writeJson(resolvedPath, data, { spaces: 4 });
+                await stateManager.reloadState('persona');
+                result = { success: true };
+            } catch (err) {
+                log.alert(`Failed to write custom persona file at ${resolvedPath}`, err);
+            }
+        } else {
+            result = await fileManager.writeConfigFile(filename, data);
+        }
+        
+        // Reload và re-init các cấu hình lõi nếu lưu config.json
+        if (basename === 'config.json') {
+            try {
                 await stateManager.reloadState('config');
                 const state = stateManager.getState();
+                
+                // Đồng bộ cập nhật lại cả Persona nếu thay đổi liên kết file Persona active
+                await stateManager.reloadState('persona');
+
                 const api = chatbotService.getApi();
                 if (api && typeof api.init === 'function') {
                     const activeTools = mcpHandler.getTools();
                     await api.init(state.config, state, activeTools);
-                    log.info(`[IPC Dispatcher] Re-initialized API provider with ${activeTools.length} tools.`);
+                    log.info(`[IPC Dispatcher] Re-initialized API provider and active persona.`);
                 }
             } catch (e) {
                 log.warn("[IPC Dispatcher] Error re-initializing API tools on config save:", e);
@@ -131,6 +199,46 @@ function registerIpcHandlers(mainWindow) {
         }
         
         return result;
+    });
+
+    // Cải tiến: Thiết lập quét tệp bất đồng bộ để liệt kê các Persona khả dụng trong hệ thống
+    ipcMain.handle('get-available-personas', async () => {
+        log.debug("IPC invoke 'get-available-personas'");
+        const promptDir = path.resolve(__dirname, '../../../data/prompt');
+        const personasDir = path.join(promptDir, 'personas');
+        const unusedDir = path.resolve(__dirname, '../../../data/unused');
+        
+        const files = [];
+
+        // 1. Quét tệp tại data/prompt/personas/
+        if (await fs.pathExists(personasDir)) {
+            const list = await fs.readdir(personasDir);
+            list.forEach(f => {
+                if (f.endsWith('.json')) {
+                    files.push({ name: `personas/${f}`, path: `data/prompt/personas/${f}` });
+                }
+            });
+        }
+        // 2. Quét các tệp persona ở data/prompt/ (Hỗ trợ tương thích ngược)
+        if (await fs.pathExists(promptDir)) {
+            const list = await fs.readdir(promptDir);
+            list.forEach(f => {
+                if (f.startsWith('persona') && f.endsWith('.json')) {
+                    files.push({ name: f, path: `data/prompt/${f}` });
+                }
+            });
+        }
+        // 3. Quét tệp tại data/unused/
+        if (await fs.pathExists(unusedDir)) {
+            const list = await fs.readdir(unusedDir);
+            list.forEach(f => {
+                if (f.endsWith('.json')) {
+                    files.push({ name: `unused/${f}`, path: `data/unused/${f}` });
+                }
+            });
+        }
+
+        return files;
     });
     
     ipcMain.handle('get-history-sessions', () => {

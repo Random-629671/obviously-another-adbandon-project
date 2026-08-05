@@ -3,98 +3,28 @@ const log = require('../../../utils/core/logger.js');
 const stateManager = require('../../session/stateManager.js');
 const fileManager = require('../../../utils/core/fileMng.js');
 const titleGenerator = require('../titleGenerator.js');
-const projectStringHandler = require('../../../utils/config/projectStringHandler.js');
 const projectConstantsHandler = require('../../../utils/config/projectConstantsHandler');
-const swarmOrchestrator = require('../../swarm/swarmOrchestrator.js');
 const rateLimiter = require('../../../utils/core/rateLimiter.js');
+const codingManager = require('../../coding/codingManager.js');
 const { estimateSessionTokens } = require('./tokenEstimator.js');
 const { executeSingleTool } = require('./toolExecutor.js');
-const { executeIndependentAgent } = require('./independentAgent.js');
 
 async function sendMessage({
-    message,
-    isSystem = false,
     sessionScope,
     api,
     uiCallback,
-    sendChatMessageToUI
+    sendChatMessageToUI,
+    textContent,
+    initialTurnsCount
 }) {
-    const role = isSystem ? "system" : "user";
-    let textContent = "";
-    let attachments = [];
-
-    if (typeof message === "string") {
-        textContent = message;
-    } else if (typeof message === "object" && message !== null) {
-        textContent = message.message || "";
-        attachments = message.attachments || [];
-    }
-
-    const initialTurnsCount = sessionScope.getTurns().length;
-    await sessionScope.addTurn(role, textContent, false, attachments);
+    // Kích hoạt điểm hook tự động commit các thay đổi unstaged hiện tại của người dùng
+    await codingManager.preSendHook();
 
     const state = stateManager.getState();
     const constants = projectConstantsHandler.getConstantsSync();
-    const chatMode = state.config.chatMode || constants.defaults?.chatMode || "neuro";
-
-    const isSwarm = textContent.trim().toLowerCase().startsWith('/swarm');
-    if (isSwarm) {
-        let swarmQuery = textContent.trim().slice(6).trim();
-        if (!swarmQuery) {
-            const usageMsg = projectStringHandler.getString('swarmUsage');
-            sendChatMessageToUI([{ tone: "neutral", message: usageMsg, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
-            await sessionScope.addTurn("model", usageMsg, false);
-            return;
-        }
-
-        try {
-            await swarmOrchestrator.executeSwarm({
-                swarmQuery,
-                sessionScope,
-                api,
-                chatMode,
-                sendChatMessageToUI,
-                estimateSessionTokens
-            });
-        } catch (swarmErr) {
-            log.alert("[Orchestrator] Swarm execution failed:", swarmErr);
-            if (uiCallback) {
-                uiCallback('error', `[Swarm Error] ${swarmErr.message}`, { filename: sessionScope.filename });
-            }
-            sendChatMessageToUI([{ tone: "serious", message: `[Swarm Error] ${swarmErr.message}`, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
-        }
-        return;
-    }
-
-    const isAgentCommand = textContent.trim().toLowerCase().startsWith('/agent');
-    if (isAgentCommand) {
-        let agentContent = textContent.trim().slice(6).trim();
-        let spaceIdx = agentContent.indexOf(' ');
-        let agentName = spaceIdx === -1 ? agentContent : agentContent.slice(0, spaceIdx).trim();
-        let agentQuery = spaceIdx === -1 ? "" : agentContent.slice(spaceIdx).trim();
-
-        if (!agentName) {
-            const usageMsg = "[System] Cú pháp: /agent <agentname> <yêu cầu>";
-            sendChatMessageToUI([{ tone: "neutral", message: usageMsg, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
-            await sessionScope.addTurn("model", usageMsg, false);
-            return;
-        }
-
-        try {
-            await executeIndependentAgent({
-                agentName,
-                agentQuery,
-                sessionScope,
-                api,
-                chatMode,
-                sendChatMessageToUI
-            });
-        } catch (agentErr) {
-            log.alert(`[Orchestrator] Agent ${agentName} execution failed:`, agentErr);
-            sendChatMessageToUI([{ tone: "serious", message: `[Agent Error] ${agentErr.message}`, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
-        }
-        return;
-    }
+    
+    // Đảm bảo "normal" là chế độ hoạt động mặc định và vững chắc nhất của hệ thống
+    const chatMode = state.config.chatMode || constants.defaults?.chatMode || "normal";
 
     let isFinishedFinal = false;
     try {
@@ -128,11 +58,23 @@ async function sendMessage({
                     if (!sessionStreamingBuffer.text && !sessionStreamingBuffer.thoughts) return;
                     const segments = [];
                     if (sessionStreamingBuffer.thoughts) {
-                        segments.push({ tone: "thinking", message: sessionStreamingBuffer.thoughts, isChunk: true, isDone: false, isThought: true });
+                        segments.push({
+                            type: "thought",
+                            content: sessionStreamingBuffer.thoughts,
+                            isChunk: true,
+                            isDone: false,
+                            meta: {}
+                        });
                         sessionStreamingBuffer.thoughts = "";
                     }
                     if (sessionStreamingBuffer.text) {
-                        segments.push({ tone: "neutral", message: sessionStreamingBuffer.text, isChunk: true, isDone: false, isThought: false });
+                        segments.push({
+                            type: "text",
+                            content: sessionStreamingBuffer.text,
+                            isChunk: true,
+                            isDone: false,
+                            meta: {}
+                        });
                         sessionStreamingBuffer.text = "";
                     }
                     sendChatMessageToUI(segments, {}, sessionScope);
@@ -165,17 +107,24 @@ async function sendMessage({
                 flushLocalBuffer();
 
                 if (result && result.segments && !result.functionCalls && accumulatedText.trim() === "" && accumulatedThoughts.trim() === "") {
-                    sendChatMessageToUI(result.segments, {}, sessionScope);
+                    const standardSegments = result.segments.map(seg => ({
+                        type: (seg.tone === "thinking" || seg.isThought) ? "thought" : "text",
+                        content: seg.message,
+                        isChunk: true,
+                        isDone: true,
+                        meta: {}
+                    }));
+                    sendChatMessageToUI(standardSegments, {}, sessionScope);
                     let errorText = result.segments.map(s => s.message).join("\n");
                     await sessionScope.addTurn("model", errorText, false);
-                    sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
+                    sendChatMessageToUI([{ type: "text", content: "", isChunk: true, isDone: true, isFinal: true, meta: {} }], {}, sessionScope);
                     isFinishedFinal = true;
                     continueLoop = false;
                     break;
                 }
 
                 if (result && result.functionCalls && result.functionCalls.length > 0) {
-                    sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: false }], {}, sessionScope);
+                    sendChatMessageToUI([{ type: "text", content: "", isChunk: true, isDone: true, isFinal: false, meta: {} }], {}, sessionScope);
                     
                     if (accumulatedThoughts.trim()) {
                         await sessionScope.addTurn("model", accumulatedThoughts.trim(), true);
@@ -184,6 +133,7 @@ async function sendMessage({
                     const toolCalls = result.functionCalls;
                     toolCalls.forEach(tc => { if (!tc.id) tc.id = `call_${nanoid(8)}`; });
 
+                    // Ghi nhận lượt văn bản thô (kèm tool calls) trước khi bắt đầu thực thi công cụ
                     await sessionScope.addTurn("model", accumulatedText.trim(), false, [], toolCalls);
 
                     const continueLoopObj = { value: true };
@@ -196,6 +146,13 @@ async function sendMessage({
                             continueLoopObj,
                             isNeuro: false
                         });
+
+                        // Tự động sao lưu commit nếu là các hoạt động ghi sửa đổi workspace của Agent
+                        if (call.name === 'write_workspace_file' || call.name === 'patch_workspace_file') {
+                            const relPath = call.args?.relative_path || 'unknown';
+                            await codingManager.postAgentWriteHook(call.name, relPath);
+                        }
+
                         if (!continueLoopObj.value) {
                             continueLoop = false;
                             break;
@@ -210,20 +167,29 @@ async function sendMessage({
                 if (accumulatedText.trim()) await sessionScope.addTurn("model", accumulatedText.trim(), false);
 
                 totalTokens = estimateSessionTokens(sessionScope.getTurns());
-                sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], { totalTokens }, sessionScope);
+                sendChatMessageToUI([{ type: "text", content: "", isChunk: true, isDone: true, isFinal: true, meta: { totalTokens } }], { totalTokens }, sessionScope);
                 isFinishedFinal = true;
                 continueLoop = false;
 
             } else {
+                // Chế độ "neuro" (non-streaming để parse JSON Companion toàn vẹn và an toàn)
                 const result = await rateLimiter.schedule(() => api.sendMessage(promptTurns, historyTurns));
                 
                 if (result && result.functionCalls && result.functionCalls.length > 0) {
                     const precedingSegments = [];
                     if (result.precedingThoughts && result.precedingThoughts.trim()) {
-                        precedingSegments.push({ tone: "thinking", message: result.precedingThoughts.trim(), isThought: true });
+                        precedingSegments.push({
+                            type: "thought",
+                            content: result.precedingThoughts.trim(),
+                            meta: {}
+                        });
                     }
                     if (result.precedingText && result.precedingText.trim() && result.precedingText !== '...') {
-                        precedingSegments.push({ tone: "neutral", message: result.precedingText.trim() });
+                        precedingSegments.push({
+                            type: "text",
+                            content: result.precedingText.trim(),
+                            meta: {}
+                        });
                     }
                     if (precedingSegments.length > 0) {
                         sendChatMessageToUI(precedingSegments, {}, sessionScope);
@@ -248,6 +214,13 @@ async function sendMessage({
                             continueLoopObj,
                             isNeuro: true
                         });
+
+                        // Tự động sao lưu commit nếu là các hoạt động ghi sửa đổi workspace của Agent
+                        if (call.name === 'write_workspace_file' || call.name === 'patch_workspace_file') {
+                            const relPath = call.args?.relative_path || 'unknown';
+                            await codingManager.postAgentWriteHook(call.name, relPath);
+                        }
+
                         if (!continueLoopObj.value) {
                             continueLoop = false;
                             break;
@@ -263,6 +236,12 @@ async function sendMessage({
                     let responseText = "";
                     const filteredSegments = result.segments.filter(seg => seg.message !== "...");
 
+                    const standardSegments = filteredSegments.map(seg => ({
+                        type: (seg.tone === "thinking" || seg.isThought) ? "thought" : "text",
+                        content: seg.message,
+                        meta: {}
+                    }));
+
                     filteredSegments.forEach(seg => {
                         if (seg.tone === "thinking" || seg.isThought) {
                             actualThoughts += seg.message + "\n";
@@ -276,9 +255,9 @@ async function sendMessage({
 
                     totalTokens = result.usage?.total_tokens || estimateSessionTokens(sessionScope.getTurns());
                     if (uiCallback) {
-                        uiCallback('bot', filteredSegments, { totalTokens, filename: sessionScope.filename });
+                        uiCallback('bot', standardSegments, { totalTokens, filename: sessionScope.filename });
                     }
-                    sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], { totalTokens }, sessionScope);
+                    sendChatMessageToUI([{ type: "text", content: "", isChunk: true, isDone: true, isFinal: true, meta: { totalTokens } }], { totalTokens }, sessionScope);
                     isFinishedFinal = true;
                 }
                 continueLoop = false;
@@ -287,7 +266,7 @@ async function sendMessage({
 
         if (!isFinishedFinal) {
             const totalTokens = estimateSessionTokens(sessionScope.getTurns());
-            sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], { totalTokens }, sessionScope);
+            sendChatMessageToUI([{ type: "text", content: "", isChunk: true, isDone: true, isFinal: true, meta: { totalTokens } }], { totalTokens }, sessionScope);
         }
 
         const currentFilename = sessionScope.filename;
@@ -321,10 +300,17 @@ async function sendMessage({
 
     } catch (error) {
         log.alert("[Orchestrator] Lỗi xử lý gửi tin nhắn trong vòng lặp chính:", error);
-        if (uiCallback) {
-            uiCallback('error', error.message || "Hệ thống gặp lỗi kết xuất trong thời gian thực.", { filename: sessionScope.filename });
+        
+        const errorText = error.message || "Hệ thống gặp lỗi kết xuất trong thời gian thực.";
+        if (sessionScope) {
+            await sessionScope.addTurn("model", errorText, false);
+            await sessionScope.flushImmediately(); // Đồng bộ ngay lập tức xuống đĩa cứng để khớp Index
         }
-        sendChatMessageToUI([{ tone: "serious", message: `[ERROR] ${error.message}`, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
+
+        if (uiCallback) {
+            uiCallback('error', errorText, { filename: sessionScope?.filename });
+        }
+        sendChatMessageToUI([{ type: "error", content: errorText, isChunk: true, isDone: true, isFinal: true, meta: {} }], {}, sessionScope);
     }
 }
 

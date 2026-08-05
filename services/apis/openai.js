@@ -161,7 +161,7 @@ class OpenAIProvider extends BaseProvider {
                     return { name: tc.function.name, args: argsObj, id: tc.id }; 
                 });
 
-                let thoughts = choice.reasoning_content || "";
+                let thoughts = choice.reasoning_content || choice.reasoning || "";
                 let textContent = choice.content || "";
 
                 return {
@@ -177,7 +177,7 @@ class OpenAIProvider extends BaseProvider {
 
             if (chatMode === "normal") {
                 let textContent = choice.content || "";
-                let reasoning = choice.reasoning_content || "";
+                let reasoning = choice.reasoning_content || choice.reasoning || "";
                 const segments = [];
                 if (reasoning.trim()) {
                     segments.push({ tone: "thinking", message: reasoning, isThought: true });
@@ -194,8 +194,8 @@ class OpenAIProvider extends BaseProvider {
             let reasoning = "";
             if (this.capacity.reasoningPath) {
                 reasoning = this.getNestedValue(data, this.capacity.reasoningPath) || "";
-            } else if (choice.reasoning_content) {
-                reasoning = choice.reasoning_content;
+            } else if (choice.reasoning_content || choice.reasoning) {
+                reasoning = choice.reasoning_content || choice.reasoning;
             }
 
             const parsed = this.cleanAndParseJSON(choice.content) || { overallTone: "neutral", segments: [] };
@@ -255,7 +255,7 @@ class OpenAIProvider extends BaseProvider {
             if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const text = choice ? (choice.content || choice.reasoning_content || choice.reasoning) : null;
             
             const fallback = {
                 summary: "Error generating daily summary.",
@@ -314,7 +314,7 @@ class OpenAIProvider extends BaseProvider {
             if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const text = choice ? (choice.content || choice.reasoning_content || choice.reasoning) : null;
             
             const fallback = {
                 overallSummary: "Error generating overall summary.",

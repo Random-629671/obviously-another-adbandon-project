@@ -3,6 +3,9 @@ const log = require('../../utils/core/logger.js');
 const fileManager = require('../../utils/core/fileMng.js');
 
 class Session {
+    // Lưu vết tất cả các phiên trò chuyện đang hoạt động trong bộ nhớ RAM
+    static activeSessions = new Set();
+
     constructor(existingSessionId = null, filename = null) {
         this.sessionId = existingSessionId || nanoid(16);
         this.lastMessageTime = new Date();
@@ -14,6 +17,10 @@ class Session {
         this.writeQueue = Promise.resolve();
         
         this.isInited = this.init(filename);
+
+        // Đăng ký phiên vào danh sách theo dõi tĩnh
+        Session.activeSessions.add(this);
+
         log.info(`Session ${this.sessionId} initialized.`);
     }
 
@@ -72,17 +79,24 @@ class Session {
             this.flushTimeout = null;
         }
         await this.isInited;
-        try {
-            const sessionFile = this.filename || `${this.sessionId}.json`;
-            const sessionData = await fileManager.readHistorySession(sessionFile);
-            if (sessionData) {
-                sessionData.turns = this.turns;
-                await fileManager.writeHistorySession(sessionFile, sessionData);
-                log.info(`[Session] Emergency immediate disk flush completed for: ${sessionFile}`);
+
+        // Đóng gói tác vụ ghi vào hàng đợi tuần tự để tránh tranh chấp I/O đĩa cứng
+        this.writeQueue = this.writeQueue.then(async () => {
+            try {
+                const sessionFile = this.filename || `${this.sessionId}.json`;
+                const sessionData = await fileManager.readHistorySession(sessionFile);
+                if (sessionData) {
+                    sessionData.turns = this.turns;
+                    await fileManager.writeHistorySession(sessionFile, sessionData);
+                    log.info(`[Session] Emergency immediate disk flush completed for: ${sessionFile}`);
+                }
+            } catch (e) {
+                log.alert("[Session] Emergency immediate flush failed:", e);
             }
-        } catch (e) {
-            log.alert("[Session] Emergency immediate flush failed:", e);
-        }
+        });
+
+        // Chờ đợi Promise ghi đĩa thực tế hoàn tất trước khi giải phóng luồng
+        await this.writeQueue;
     }
 
     getTurns() {
@@ -95,6 +109,7 @@ class Session {
 
     async endSession() {
         await this.flushImmediately();
+        Session.activeSessions.delete(this);
         log.info(`Session ${this.sessionId} ended.`);
     }
 }

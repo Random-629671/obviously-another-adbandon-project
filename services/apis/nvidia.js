@@ -174,7 +174,7 @@ class NvidiaNimProvider extends BaseProvider {
                     return { name: tc.function.name, args: argsObj, id: tc.id }; 
                 });
 
-                let thoughts = choice.reasoning_content || "";
+                let thoughts = choice.reasoning_content || choice.reasoning || "";
                 let textContent = choice.content || "";
 
                 return {
@@ -190,7 +190,7 @@ class NvidiaNimProvider extends BaseProvider {
 
             if (chatMode === "normal") {
                 let textContent = choice.content || "";
-                let reasoning = choice.reasoning_content || "";
+                let reasoning = choice.reasoning_content || choice.reasoning || "";
                 const segments = [];
                 if (reasoning.trim()) {
                     segments.push({ tone: "thinking", message: reasoning, isThought: true });
@@ -207,11 +207,11 @@ class NvidiaNimProvider extends BaseProvider {
             let reasoning = "";
             if (this.capacity.reasoningPath) {
                 reasoning = this.getNestedValue(data, this.capacity.reasoningPath) || "";
-            } else if (choice.reasoning_content) {
-                reasoning = choice.reasoning_content;
+            } else if (choice.reasoning_content || choice.reasoning) {
+                reasoning = choice.reasoning_content || choice.reasoning;
             }
 
-            const contentText = choice.content || choice.reasoning_content;
+            const contentText = choice.content || choice.reasoning_content || choice.reasoning;
             const parsed = this.cleanAndParseJSON(contentText) || { overallTone: "neutral", segments: [] };
             if (!parsed.segments) parsed.segments = [];
 
@@ -239,7 +239,7 @@ class NvidiaNimProvider extends BaseProvider {
             model: this.modelName,
             messages: [{ role: "user", content: prompt }],
             response_format: {
-                type: "json_schema", // Sửa kiểu định dạng từ json_object thành json_schema đúng đặc tả API NIM
+                type: "json_schema",
                 json_schema: {
                     name: "daily_summary",
                     strict: true,
@@ -273,7 +273,7 @@ class NvidiaNimProvider extends BaseProvider {
             if (!res.ok) throw new Error(`Nvidia NIM HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const text = choice ? (choice.content || choice.reasoning_content || choice.reasoning) : null;
             
             const fallback = {
                 summary: "Error generating daily summary.",
@@ -303,7 +303,7 @@ class NvidiaNimProvider extends BaseProvider {
             model: this.modelName,
             messages: [{ role: "user", content: prompt }],
             response_format: {
-                type: "json_schema", // Sửa kiểu định dạng từ json_object thành json_schema đúng đặc tả API NIM
+                type: "json_schema",
                 json_schema: {
                     name: "overall_summary",
                     strict: true,
@@ -337,7 +337,7 @@ class NvidiaNimProvider extends BaseProvider {
             if (!res.ok) throw new Error(`Nvidia NIM HTTP ${res.status}`);
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
-            const text = choice ? (choice.content || choice.reasoning_content) : null;
+            const text = choice ? (choice.content || choice.reasoning_content || choice.reasoning) : null;
             
             const fallback = {
                 overallSummary: "Error generating overall summary.",

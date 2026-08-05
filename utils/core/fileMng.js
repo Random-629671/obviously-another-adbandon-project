@@ -120,15 +120,23 @@ async function loadMediaAttachments(attachments) {
     return attachments;
 }
 
+/**
+ * Loại bỏ các trường dữ liệu Base64, frames thô cồng kềnh trước khi lưu tệp JSON lịch sử
+ * để giảm tải dung lượng tệp tin đĩa cứng và tăng tốc độ truyền tải IPC.
+ */
 function stripAttachmentData(sessionData) {
     const copy = JSON.parse(JSON.stringify(sessionData));
     if (copy && copy.turns) {
         for (const turn of copy.turns) {
             if (turn.attachments) {
                 for (const att of turn.attachments) {
-                    if (att.hash && att.cloudUrl && (att.type === 'image' || att.type === 'video')) {
-                        delete att.data;
-                        delete att.text;
+                    // Nếu tệp đã có mã băm (tức đã được tạo bản sao cục bộ trong thư mục media)
+                    if (att.hash) {
+                        if (att.type === 'image' || att.type === 'video') {
+                            delete att.data;
+                            delete att.frames;
+                            delete att.text;
+                        }
                     }
                 }
             }

@@ -4,7 +4,8 @@ const stateManager = require('../../session/stateManager.js');
 const fileManager = require('../../../utils/core/fileMng.js');
 const historyManager = require('../../session/historyManager.js');
 const projectConstantsHandler = require('../../../utils/config/projectConstantsHandler.js');
-const rateLimiter = require('../../../utils/core/rateLimiter.js');
+const { preprocessAndDispatch } = require('./queryPreprocessor.js');
+const { sendMessage: originalSendMessage } = require('./messageSender.js');
 
 async function rerunTurn({
     filename,
@@ -29,138 +30,83 @@ async function rerunTurn({
             modelTurnIndex = turnIndex + 1;
         }
 
-        let historyPool = sessionData.turns.slice(0, modelTurnIndex);
-        const { result: sanitizedPool, mutated } = historyManager.sanitizeSessionTurns(historyPool);
-        
-        if (sanitizedPool.length === 0) {
-            log.warn("[Orchestrator] Chạy lại thất bại: Lịch sử rỗng.");
-            return;
-        }
-
-        if (mutated) {
-            sessionData.turns.splice(0, modelTurnIndex, ...sanitizedPool);
-            modelTurnIndex = sanitizedPool.length;
-        }
-
-        const promptTurns = [sanitizedPool[sanitizedPool.length - 1]];
-        const historyTurns = sanitizedPool.slice(0, sanitizedPool.length - 1);
-
+        // Kiểm tra và đón đầu các lệnh đặc biệt (/swarm hoặc /agent) trước khi gửi cho LLM thông thường
+        const userTurn = targetTurn.role === 'user' ? targetTurn : (turnIndex > 0 ? sessionData.turns[turnIndex - 1] : null);
         const state = stateManager.getState();
         const constants = projectConstantsHandler.getConstantsSync();
         const chatMode = state.config.chatMode || constants.defaults?.chatMode || "neuro";
 
-        let accumulatedText = "";
-        let accumulatedThoughts = "";
-        let replacementTurns = [];
-
-        const mockSessionScope = { filename };
-
-        if (chatMode === "normal") {
-            const streamBuffer = { text: "", thoughts: "", timer: null };
-
-            const flushRerunBuffer = () => {
-                if (!streamBuffer.text && !streamBuffer.thoughts) return;
-                const segments = [];
-                if (streamBuffer.thoughts) {
-                    segments.push({ tone: "thinking", message: streamBuffer.thoughts, isChunk: true, isDone: false, isThought: true });
-                    streamBuffer.thoughts = "";
-                }
-                if (streamBuffer.text) {
-                    segments.push({ tone: "neutral", message: streamBuffer.text, isChunk: true, isDone: false, isThought: false });
-                    streamBuffer.text = "";
-                }
-                sendChatMessageToUI(segments, {}, mockSessionScope);
-                streamBuffer.timer = null;
-            };
-
-            await rateLimiter.schedule(() => api.sendMessage(promptTurns, historyTurns, (chunk, isThought) => {
-                if (isThought) {
-                    accumulatedThoughts += chunk;
-                    streamBuffer.thoughts += chunk;
-                } else {
-                    accumulatedText += chunk;
-                    streamBuffer.text += chunk;
-                }
-
-                if (!streamBuffer.timer) {
-                    const flushTiming = constants.typing?.streamBufferFlushIntervalMs || 30;
-                    streamBuffer.timer = setTimeout(flushRerunBuffer, flushTiming);
-                }
-            }));
-
-            if (streamBuffer.timer) clearTimeout(streamBuffer.timer);
-            flushRerunBuffer();
-
-            sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], {}, mockSessionScope);
-
-            if (accumulatedThoughts.trim()) {
-                replacementTurns.push({
-                    role: "model",
-                    text: accumulatedThoughts.trim(),
-                    isThought: true,
-                    createTime: new Date().toISOString()
-                });
-            }
-            if (accumulatedText.trim()) {
-                replacementTurns.push({
-                    role: "model",
-                    text: accumulatedText.trim(),
-                    isThought: false,
-                    createTime: new Date().toISOString()
-                });
-            }
-
-        } else {
-            const result = await rateLimiter.schedule(() => api.sendMessage(promptTurns, historyTurns));
-            if (result && result.segments) {
-                let actualThoughts = "";
-                let responseText = "";
-
-                result.segments.forEach(seg => {
-                    if (seg.tone === "thinking" || seg.isThought) {
-                        actualThoughts += seg.message + "\n";
-                    } else {
-                        responseText += seg.message + "\n";
+        if (userTurn && userTurn.role === 'user' && typeof userTurn.text === 'string') {
+            const trimmedText = userTurn.text.trim().toLowerCase();
+            if (trimmedText.startsWith('/swarm') || trimmedText.startsWith('/agent')) {
+                log.info(`[Orchestrator] Phát hiện lệnh đặc biệt trong Rerun: ${userTurn.text}`);
+                
+                // Cắt tỉa lịch sử hội thoại trên đĩa trước khi khởi động xử lý lệnh mới
+                sessionData.turns.splice(modelTurnIndex);
+                await fileManager.writeHistorySession(filename, sessionData);
+                
+                // Đồng bộ mảng turns trong RAM bộ nhớ phiên hoạt động
+                if (currentSession && fileManager.currentSessionHistoryPath() && path.basename(fileManager.currentSessionHistoryPath()) === filename) {
+                    if (typeof currentSession.getTurns === 'function') {
+                        const sTurns = currentSession.getTurns();
+                        sTurns.splice(0, sTurns.length, ...sessionData.turns);
+                    } else if (Array.isArray(currentSession.turns)) {
+                        currentSession.turns = [...sessionData.turns];
                     }
+                }
+
+                const isCommandHandled = await preprocessAndDispatch({
+                    textContent: userTurn.text,
+                    sessionScope: currentSession,
+                    api,
+                    chatMode,
+                    sendChatMessageToUI
                 });
 
-                if (actualThoughts.trim()) {
-                    replacementTurns.push({
-                        role: "model",
-                        text: actualThoughts.trim(),
-                        isThought: true,
-                        createTime: new Date().toISOString()
-                    });
+                if (isCommandHandled) {
+                    log.info("[Orchestrator] Lệnh đặc biệt đã được xử lý xong trong Rerun.");
+                    return;
                 }
-                if (responseText.trim()) {
-                    replacementTurns.push({
-                        role: "model",
-                        text: responseText.trim(),
-                        isThought: false,
-                        createTime: new Date().toISOString()
-                    });
-                }
-                sendChatMessageToUI(result.segments, {}, mockSessionScope);
             }
-            sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], {}, mockSessionScope);
         }
 
+        // Cắt tỉa lịch sử hội thoại trên đĩa cho lượt LLM thông thường
         sessionData.turns.splice(modelTurnIndex);
-        sessionData.turns.push(...replacementTurns);
+        const { result: sanitizedPool } = historyManager.sanitizeSessionTurns(sessionData.turns);
+        sessionData.turns = sanitizedPool;
 
-        const res = await fileManager.writeHistorySession(filename, sessionData);
-        if (!res.success) {
-            throw new Error(res.error || "Ghi tệp tin rerun thất bại.");
-        }
-        log.info("[Orchestrator] Rerun lưu thành công.");
+        await fileManager.writeHistorySession(filename, sessionData);
+        log.info("[Orchestrator] Đã cắt tỉa và lưu bối cảnh rerun.");
 
+        // Đồng bộ mảng turns trong RAM bộ nhớ phiên hoạt động
         if (currentSession && fileManager.currentSessionHistoryPath() && path.basename(fileManager.currentSessionHistoryPath()) === filename) {
-            currentSession.turns = [...sessionData.turns];
+            if (typeof currentSession.getTurns === 'function') {
+                const sTurns = currentSession.getTurns();
+                sTurns.splice(0, sTurns.length, ...sessionData.turns);
+            } else if (Array.isArray(currentSession.turns)) {
+                currentSession.turns = [...sessionData.turns];
+            }
         }
+
+        // Tái sử dụng hoàn toàn messageSender.js để gọi LLM gửi tin nhắn
+        await originalSendMessage({
+            sessionScope: currentSession,
+            api,
+            sendChatMessageToUI,
+            textContent: userTurn ? userTurn.text : "",
+            initialTurnsCount: sanitizedPool.length
+        });
 
     } catch (error) {
         log.alert("[Orchestrator] Lỗi hệ thống khi chạy lại câu trả lời:", error);
-        sendChatMessageToUI([{ tone: "serious", message: "[ERROR] Gặp sự cố không mong muốn khi rerun.", isChunk: true, isDone: true, isFinal: true }], {}, { filename });
+        
+        const errorText = `[ERROR] Gặp sự cố không mong muốn khi rerun: ${error.message}`;
+        if (currentSession) {
+            await currentSession.addTurn("model", errorText, false);
+            await currentSession.flushImmediately();
+        }
+
+        sendChatMessageToUI([{ tone: "serious", message: errorText, isChunk: true, isDone: true, isFinal: true }], {}, { filename });
     }
 }
 
