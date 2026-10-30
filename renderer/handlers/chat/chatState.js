@@ -1,4 +1,5 @@
 import { UIElements } from '../uiMng.js';
+import { appContext } from '../../appContext.js';
 
 export const chatState = {
     wrappingbubble: null,
@@ -66,18 +67,18 @@ export function clearChatState() {
     chatState.responseQueue = [];
     chatState.isProcessingQueue = false;
     setStreamingState(false);
-    window.currentTypeSessionId = (window.currentTypeSessionId || 0) + 1;
+    appContext.getNextTypeSessionId();
 }
 
 export function switchToNewChatScreen() {
-    window.currentActiveFilename = null;
+    appContext.setActiveFilename(null);
     clearChatState();
     if (UIElements.chatWindow) {
         UIElements.chatWindow.innerHTML = '';
     }
     const titleEl = document.getElementById('active-chat-title');
     if (titleEl) {
-        titleEl.textContent = (window.getString && window.getString('newChatTitle'));
+        titleEl.textContent = appContext.getString('newChatTitle');
     }
     document.querySelectorAll('.sidebar-history-item').forEach(el => el.classList.remove('active'));
     const tokenCounter = document.getElementById('token-count');

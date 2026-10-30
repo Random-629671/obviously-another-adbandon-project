@@ -1,0 +1,68 @@
+.chat-bubble-attachments {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+    width: 100%;
+    max-width: 400px;
+}
+.user .chat-bubble-attachments { align-self: flex-end; align-items: flex-end; }
+.bot .chat-bubble-attachments { align-self: flex-start; align-items: flex-start; }
+
+.bubble-attachment-image {
+    height: 120px; 
+    width: auto;
+    max-width: 220px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    cursor: pointer;
+    display: block;
+}
+.bubble-attachment-image img { height: 100%; width: 100%; object-fit: cover; display: block; }
+.bubble-attachment-image:hover { opacity: 0.85; }
+
+.bubble-attachment-video {
+    height: 150px; 
+    width: auto;
+    max-width: 250px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    display: block;
+    background: black;
+}
+.bubble-attachment-video video { height: 100%; width: 100%; object-fit: cover; display: block; }
+
+.bubble-attachment-text {
+    background-color: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    overflow: hidden;
+    width: 100%;
+    box-sizing: border-box;
+}
+.attachment-text-header {
+    padding: 8px 12px;
+    font-size: 12px;
+    background-color: rgba(255, 255, 255, 0.04);
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: var(--text-normal);
+}
+.attachment-text-header:hover { background-color: rgba(255, 255, 255, 0.08); }
+.attachment-text-body {
+    margin: 0;
+    padding: 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-code);
+    overflow-x: auto;
+    max-height: 200px;
+    border-top: 1px solid var(--border-color);
+    white-space: pre-wrap;
+    background-color: rgba(0,0,0,0.15);
+}
+.bubble-attachment-text.collapsed .attachment-text-body { display: none; }

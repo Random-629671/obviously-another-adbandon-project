@@ -38,13 +38,6 @@ function sendLogToUI(logMessage) {
 function sendChatMessageToUI(sender, message, meta) {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
         mainWindow.webContents.send('bot-response', { type: sender, message: message, meta: meta });
-
-        if (sender == 'bot' && message && Array.isArray(message)) {
-            const fullMsg = message.map(seg => seg.message).join(' ');
-            if (fullMsg.trim() != '' && fullMsg.trim() != '...') {
-                mainWindow.webContents.send('play-bot-speech', fullMsg);
-            }
-        }
     } else {
         console.log("Could not send chat message to UI: mainWindow is not available or destroyed.");
     }

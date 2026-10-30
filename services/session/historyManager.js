@@ -1,11 +1,9 @@
 const fileManager = require('../../utils/core/fileMng.js');
 const log = require('../../utils/core/logger.js');
 const path = require('path');
-const fs = require('fs-extra');
 const { nanoid } = require('nanoid');
 
 function sanitizeSessionTurns(turns) {
-    // Không lọc isSwarmInternal ở đây để tránh việc xóa tin nhắn khác làm mất log Swarm trên disk
     const sanitized = [];
     for (let i = 0; i < turns.length; i++) {
         const turn = turns[i];
@@ -37,6 +35,11 @@ async function branchSession(filename, turnIndex) {
         const originalData = await fileManager.readHistorySession(filename);
         if (!originalData || !originalData.turns) return { success: false, error: "Session data not found." };
 
+        if (turnIndex < 0 || !originalData.turns[turnIndex]) {
+            log.warn(`[HistoryManager] Turn index ${turnIndex} out of bounds for branch in session: ${filename}`);
+            return { success: false, error: `Turn index ${turnIndex} does not exist.` };
+        }
+
         let branchedTurns = originalData.turns.slice(0, turnIndex + 1);
         const { result: sanitizedTurns } = sanitizeSessionTurns(branchedTurns);
 
@@ -56,9 +59,8 @@ async function branchSession(filename, turnIndex) {
             turns: sanitizedTurns
         };
 
-        const historyPath = path.join(__dirname, '../../data/history');
-        await fs.ensureDir(historyPath);
-        await fs.writeJson(path.join(historyPath, newFilename), newStructure, { spaces: 2 });
+        const writeRes = await fileManager.writeHistorySession(newFilename, newStructure);
+        if (!writeRes.success) throw new Error(writeRes.error || "Ghi tệp phân nhánh thất bại.");
 
         const indexData = await fileManager.getHistoryIndex();
         if (!indexData.root) indexData.root = [];
@@ -78,7 +80,6 @@ async function branchSession(filename, turnIndex) {
 async function deleteTurn(filename, turnIndex, currentSession = null) {
     log.info(`Deleting turn index ${turnIndex} inside session: ${filename}`);
     try {
-        // Đồng bộ khẩn cấp RAM xuống disk trước khi tiến hành đọc file để tránh mất dữ liệu
         if (currentSession && typeof currentSession.flushImmediately === 'function') {
             await currentSession.flushImmediately();
         }
@@ -87,22 +88,22 @@ async function deleteTurn(filename, turnIndex, currentSession = null) {
         if (!sessionData || !sessionData.turns) return { success: false, error: "Session data not found." };
 
         const targetTurn = sessionData.turns[turnIndex];
-        if (!targetTurn) return { success: false, error: "Turn not found." };
+        if (!targetTurn) {
+            log.warn(`[HistoryManager] Turn index ${turnIndex} not found for deletion in session: ${filename}`);
+            return { success: false, error: `Turn index ${turnIndex} not found.` };
+        }
 
         let startIdx = turnIndex;
         let endIdx = turnIndex;
 
-        if (targetTurn.role === 'model') {
-            // Đi ngược lại để gom toàn bộ khối model (ví dụ: turn suy nghĩ + turn văn bản phản hồi thông thường)
-            while (startIdx > 0 && sessionData.turns[startIdx - 1].role === 'model') {
-                startIdx--;
-            }
-            // Đi xuôi để gom toàn bộ các lượt gọi và kết quả công cụ kế tiếp thuộc về lượt trả lời này
+        if (targetTurn.role === 'user') {
             while (endIdx < sessionData.turns.length - 1 && sessionData.turns[endIdx + 1].role !== 'user') {
                 endIdx++;
             }
-        } else if (targetTurn.role === 'user') {
-            // Gom toàn bộ khối câu hỏi và các phản hồi tương ứng của model cho tới khi chạm câu hỏi của user tiếp theo
+        } else {
+            while (startIdx > 0 && sessionData.turns[startIdx - 1].role !== 'user') {
+                startIdx--;
+            }
             while (endIdx < sessionData.turns.length - 1 && sessionData.turns[endIdx + 1].role !== 'user') {
                 endIdx++;
             }
@@ -136,13 +137,17 @@ async function deleteTurn(filename, turnIndex, currentSession = null) {
 async function editTurn(filename, turnIndex, newText, currentSession = null) {
     log.info(`Editing turn index ${turnIndex} inside session: ${filename}`);
     try {
-        // Đồng bộ khẩn cấp RAM xuống disk trước khi tiến hành đọc file để tránh mất dữ liệu
         if (currentSession && typeof currentSession.flushImmediately === 'function') {
             await currentSession.flushImmediately();
         }
 
         const sessionData = await fileManager.readHistorySession(filename);
         if (!sessionData || !sessionData.turns) return { success: false, error: "Session data not found." };
+
+        if (!sessionData.turns[turnIndex]) {
+            log.warn(`[HistoryManager] Turn index ${turnIndex} does not exist in session: ${filename} (total turns: ${sessionData.turns.length})`);
+            return { success: false, error: `Turn index ${turnIndex} does not exist in session.` };
+        }
 
         sessionData.turns[turnIndex].text = newText;
 
@@ -169,6 +174,31 @@ async function editTurn(filename, turnIndex, newText, currentSession = null) {
     }
 }
 
+async function updateSessionSystemInstruction(filename, systemInstruction, currentSession = null) {
+    log.info(`Updating system instruction for session: ${filename}`);
+    try {
+        if (currentSession && typeof currentSession.flushImmediately === 'function') {
+            await currentSession.flushImmediately();
+        }
+
+        const sessionData = await fileManager.readHistorySession(filename);
+        if (!sessionData) return { success: false, error: "Session data not found." };
+
+        sessionData.systemInstruction = systemInstruction || "";
+        const res = await fileManager.writeHistorySession(filename, sessionData);
+        if (!res.success) throw new Error(res.error || "Lưu system instruction thất bại.");
+
+        if (currentSession && typeof currentSession.setSystemInstruction === 'function') {
+            currentSession.systemInstruction = systemInstruction || "";
+        }
+
+        return { success: true, systemInstruction: sessionData.systemInstruction };
+    } catch (error) {
+        log.alert(`Error updating session system instruction:`, error);
+        return { success: false, error: error.message };
+    }
+}
+
 async function createCodingSession(meta = {}) {
     try {
         const sessionId = nanoid(16);
@@ -184,12 +214,12 @@ async function createCodingSession(meta = {}) {
             allowedDir: meta.allowedDir || "",
             note: meta.note || "",
             systemPrompt: meta.systemPrompt || "",
+            systemInstruction: meta.systemPrompt || "",
             turns: []
         };
 
-        const historyPath = path.join(__dirname, '../../data/history');
-        await fs.ensureDir(historyPath);
-        await fs.writeJson(path.join(historyPath, filename), sessionStructure, { spaces: 2 });
+        const writeRes = await fileManager.writeHistorySession(filename, sessionStructure);
+        if (!writeRes.success) throw new Error(writeRes.error || "Ghi tệp Coding session thất bại.");
 
         const indexData = await fileManager.getHistoryIndex();
         if (!indexData.codingRoot) indexData.codingRoot = [];
@@ -232,7 +262,10 @@ async function updateCodingMetadata({ filename, title, allowedDir, note, systemP
             if (title !== undefined) sessionData.title = title;
             if (allowedDir !== undefined) sessionData.allowedDir = allowedDir;
             if (note !== undefined) sessionData.note = note;
-            if (systemPrompt !== undefined) sessionData.systemPrompt = systemPrompt;
+            if (systemPrompt !== undefined) {
+                sessionData.systemPrompt = systemPrompt;
+                sessionData.systemInstruction = systemPrompt;
+            }
             await fileManager.writeHistorySession(filename, sessionData);
         }
 
@@ -248,6 +281,7 @@ module.exports = {
     branchSession,
     deleteTurn,
     editTurn,
+    updateSessionSystemInstruction,
     createCodingSession,
     updateCodingMetadata
 };

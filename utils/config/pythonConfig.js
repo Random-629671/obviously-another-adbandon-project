@@ -25,12 +25,17 @@ const TTS_PIPER_MODEL = path.join(
 
 const IS_PACKAGED = process.versions.electron !== undefined;
 
-const ELECTRON_DIST = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist');
-const ELECTRON_PATH = IS_PACKAGED 
-    ? process.execPath 
-    : (IS_WIN 
-        ? path.join(ELECTRON_DIST, 'electron.exe') 
-        : path.join(ELECTRON_DIST, 'electron'));
+let ELECTRON_PATH;
+try {
+    ELECTRON_PATH = IS_PACKAGED ? process.execPath : require('electron');
+} catch (e) {
+    const ELECTRON_DIST = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist');
+    ELECTRON_PATH = IS_PACKAGED 
+        ? process.execPath 
+        : (IS_WIN 
+            ? path.join(ELECTRON_DIST, 'electron.exe') 
+            : path.join(ELECTRON_DIST, 'electron'));
+}
 
 const SPEECH_DAEMON_PORT = process.env.SPEECH_DAEMON_PORT || '5002';
 

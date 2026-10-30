@@ -2,6 +2,7 @@ const fileManager = require('../../utils/core/fileMng.js');
 const log = require('../../utils/core/logger.js');
 const projectConstantsHandler = require('../../utils/config/projectConstantsHandler.js');
 const projectStringHandler = require('../../utils/config/projectStringHandler.js');
+const mcpHandler = require('../core/mcpHandler.js');
 const fs = require('fs-extra');
 const path = require('path');
 
@@ -18,6 +19,12 @@ async function loadInitState() {
     state.notebook = await fileManager.readNotebook();
     state.example = await fileManager.readExample();
     state.config = await fileManager.readConfig();
+
+    // Đồng bộ cấu hình ban đầu sang MCP Proxy và gắn hook reload notebook
+    mcpHandler.syncConfig(state.config).catch(err => {
+        log.warn("[stateManager] Failed initial config sync to MCP Proxy:", err.message);
+    });
+    mcpHandler.setOnNotebookReload(() => reloadState('notebook'));
 
     // Xác định Persona động từ Config
     const activePersonaPath = state.config?.activePersona;
@@ -44,7 +51,7 @@ async function loadInitState() {
 async function reloadState(key) {
     log.info(`Reloading state '${key}'...`);
     switch (key) {
-        case 'persona':
+        case 'persona': {
             const activePersonaPath = state.config?.activePersona;
             if (activePersonaPath === 'none') {
                 state.persona = null;
@@ -60,6 +67,7 @@ async function reloadState(key) {
                 }
             }
             break;
+        }
         case 'historyLite':
             state.historyLite = await fileManager.readHistoryLite();
             break;
@@ -74,6 +82,9 @@ async function reloadState(key) {
             break;
         case 'config':
             state.config = await fileManager.readConfig();
+            mcpHandler.syncConfig(state.config).catch(err => {
+                log.warn("[stateManager] Failed to sync updated config to MCP Proxy:", err.message);
+            });
             break;
         case 'constants':
             await projectConstantsHandler.loadConstants();

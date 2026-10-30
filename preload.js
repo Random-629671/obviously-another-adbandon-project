@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const { marked } = require('marked');
 const hljs = require('highlight.js');
 
@@ -28,6 +28,21 @@ const customRenderer = {
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;");
+    },
+    link(token) {
+        const href = token.href || "";
+        const title = token.title ? ` title="${token.title.replace(/"/g, '&quot;')}"` : "";
+        const text = token.text || "";
+        const cleanHref = href.trim();
+
+        // Chống Stored XSS: Chỉ cho phép các giao thức an toàn, vô hiệu hóa hoàn toàn javascript:, vbscript:, data:
+        const isSafe = /^(https?:|mailto:|#|\/|\.\/)/i.test(cleanHref);
+        if (!isSafe && cleanHref.includes(':')) {
+            return `<span>${text}</span>`;
+        }
+
+        const safeHref = cleanHref.replace(/"/g, '&quot;');
+        return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer"${title}>${text}</a>`;
     }
 };
 
@@ -62,6 +77,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getHistoryIndex: () => ipcRenderer.invoke('get-history-index'),
     saveHistoryIndex: (index) => ipcRenderer.invoke('save-history-index', index),
 
+    createCodingSession: (meta) => ipcRenderer.invoke('create-coding-session', meta),
+    updateCodingMetadata: (payload) => ipcRenderer.invoke('update-coding-metadata', payload),
+    selectDirectory: () => ipcRenderer.invoke('select-directory'),
+
+    showConfirmDialog: (options) => ipcRenderer.invoke('show-confirm-dialog', options),
+
     onBotResponse: (callback) => ipcRenderer.on('bot-response', (_event, value) => callback(value)),
     onLogUpdate: (callback) => ipcRenderer.on('log-update', (_event, value) => callback(value)),
     onAddChatMessage: (callback) => ipcRenderer.on('add-chat-message', (_event, value) => callback(value)),
@@ -79,6 +100,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     activeSummarize: () => ipcRenderer.invoke('active-summarize'),
 
     getAvailablePersonas: () => ipcRenderer.invoke('get-available-personas'),
+
+    getPathForFile: (file) => {
+        if (!file) return null;
+        try {
+            if (webUtils && typeof webUtils.getPathForFile === 'function') {
+                return webUtils.getPathForFile(file);
+            }
+        } catch (e) {}
+        return file.path || null;
+    },
 
     markdownToHTML: (text) => {
         if (!text) return "";

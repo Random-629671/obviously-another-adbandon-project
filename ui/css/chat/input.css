@@ -1,0 +1,85 @@
+.chat-input-wrap {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-tertiary);
+    border-radius: 8px;
+    padding: 4px;
+}
+
+#media-preview-container {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: var(--bg-primary);
+    padding: 8px;
+    border-radius: 6px 6px 0 0;
+    border-bottom: 1px solid var(--border-color);
+}
+.preview-chip {
+    position: relative;
+    width: 60px;
+    height: 60px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+.preview-chip img, .preview-chip video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.preview-chip .file-label {
+    font-size: 9px;
+    text-align: center;
+    word-break: break-all;
+    padding: 4px;
+    color: var(--text-muted);
+}
+.preview-chip .remove-chip-btn {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    background: rgba(0,0,0,0.6);
+    border: none;
+    border-radius: 50%;
+    width: 16px;
+    height: 16px;
+    color: white;
+    font-size: 9px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.preview-chip .remove-chip-btn:hover { background: var(--accent-danger); }
+
+.chat-input-area { display: flex; align-items: flex-end; gap: 8px; background: transparent; padding: 4px; border-radius: 8px; }
+#chat-input { 
+    flex-grow: 1; 
+    padding: 10px; 
+    border-radius: 6px; 
+    border: none; 
+    background-color: var(--bg-secondary); 
+    color: white; 
+    box-sizing: border-box; 
+    resize: none; 
+    font-family: var(--font-main);
+    font-size: 14px;
+    min-height: 40px;
+    max-height: 200px;
+    line-height: 1.4;
+    field-sizing: content;
+}
+#chat-input:focus { outline: 1px solid var(--accent-primary); }
+#send-button { background: var(--accent-primary); border: none; color: white; padding: 10px 16px; border-radius: 6px; cursor: pointer; height: 40px; }
+#send-button:hover { background: var(--accent-hover); }
+
+.stt-button { background: var(--bg-secondary); border: 1px solid var(--border-color); color: white; padding: 10px; border-radius: 6px; cursor: pointer; height: 40px; display: flex; align-items: center; justify-content: center; }
+.stt-button:hover { background: var(--bg-primary); }
+
+#multimodal-input-container { display: inline-flex !important; align-items: center; justify-content: center; }
+#multimodal-input-container .stt-button { height: 40px; width: 40px; padding: 0; }

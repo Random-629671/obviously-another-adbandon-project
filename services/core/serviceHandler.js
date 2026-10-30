@@ -25,7 +25,7 @@ async function sendMessage(message, isSystem = false) {
         isSystem,
         sessionScope,
         api: apiInstance,
-        uiCallback: null, // Đã được xử lý gửi trực tiếp qua StateFacade
+        uiCallback: null,
         sendChatMessageToUI: stateFacade.sendChatMessageToUI
     });
 }
@@ -44,14 +44,13 @@ async function rerunTurn(filename, turnIndex) {
 
 module.exports = {
     initializeService: stateFacade.initializeService,
+    getApi: stateFacade.getApi,
     sendMessage,
     summarizeAndAnalyze: contextSynthesizer.summarizeAndAnalyze,
     registerUICallback: stateFacade.registerUICallback,
     setActiveSession: stateFacade.setActiveSession,
     createNewSession: stateFacade.createNewSession,
     getActiveSessionTokenCount: stateFacade.getActiveSessionTokenCount,
-    
-    // Các lệnh tương thích ngược điều khiển trực tiếp lịch sử
     deleteTurn: historyManager.deleteTurn,
     branchSession: historyManager.branchSession,
     editTurn: (filename, turnIndex, newText) => {

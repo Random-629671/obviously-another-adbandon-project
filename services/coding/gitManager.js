@@ -4,6 +4,7 @@ const fs = require('fs-extra');
 const log = require('../../utils/core/logger.js');
 
 let isGitSupported = null; // null: chưa xác định, true: khả dụng, false: không khả dụng/bị tắt
+let gitQueue = Promise.resolve(); // Hàng đợi xử lý tuần tự các thao tác Git tránh va chạm lock file
 
 /**
  * Thực thi lệnh Git bất đồng bộ dưới dạng gọi trực tiếp file thực thi (execFile)
@@ -131,29 +132,33 @@ async function initWorkspaceGit(workspacePath) {
 }
 
 /**
- * Thêm toàn bộ thay đổi và commit tự động lên nhánh hiện tại
+ * Thêm toàn bộ thay đổi và commit tự động lên nhánh hiện tại (tuần tự hóa qua hàng đợi gitQueue)
  */
 async function commitUnstagedChanges(workspacePath, commitMessage) {
     if (!workspacePath) return;
-    try {
-        if (!fs.existsSync(workspacePath)) return;
+    return new Promise((resolve) => {
+        gitQueue = gitQueue.then(async () => {
+            try {
+                if (!fs.existsSync(workspacePath)) return;
 
-        const gitAvailable = await checkGitAvailability();
-        if (!gitAvailable) return;
+                const gitAvailable = await checkGitAvailability();
+                if (!gitAvailable) return;
 
-        // Kiểm tra xem có thay đổi nào chưa staged hoặc unstaged không
-        const status = await runGitCommand(workspacePath, ['status', '--porcelain']);
-        if (!status) {
-            log.debug("[GitManager] No uncommitted changes detected in workspace.");
-            return;
-        }
+                // Kiểm tra xem có thay đổi nào chưa staged hoặc unstaged không
+                const status = await runGitCommand(workspacePath, ['status', '--porcelain']);
+                if (!status) {
+                    log.debug("[GitManager] No uncommitted changes detected in workspace.");
+                    return;
+                }
 
-        log.info(`[GitManager] Automating commit to 'tmp' branch: ${commitMessage}`);
-        await runGitCommand(workspacePath, ['add', '.']);
-        await runGitCommand(workspacePath, ['commit', '-m', commitMessage]);
-    } catch (err) {
-        log.warn("[GitManager] Failed to auto-commit unstaged changes:", err);
-    }
+                log.info(`[GitManager] Automating commit to 'tmp' branch: ${commitMessage}`);
+                await runGitCommand(workspacePath, ['add', '.']);
+                await runGitCommand(workspacePath, ['commit', '-m', commitMessage]);
+            } catch (err) {
+                log.warn("[GitManager] Failed to auto-commit unstaged changes:", err);
+            }
+        }).finally(resolve);
+    });
 }
 
 module.exports = {

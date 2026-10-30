@@ -3,10 +3,11 @@ const projectStringHandler = require('../../../utils/config/projectStringHandler
 const swarmOrchestrator = require('../../swarm/swarmOrchestrator.js');
 const { executeIndependentAgent } = require('./independentAgent.js');
 const { estimateSessionTokens } = require('./tokenEstimator.js');
+const { createTextSegment, createErrorSegment } = require('./segmentFactory.js');
+const { extractCleanPrompt } = require('./promptCleaner.js');
 
 /**
  * Phân tích và điều phối các lệnh đặc biệt (/swarm, /agent)
- * Trả về true nếu tin nhắn đã được xử lý bằng lệnh, ngược lại trả về false để tiếp tục luồng chat thông thường
  */
 async function preprocessAndDispatch({
     textContent,
@@ -14,7 +15,7 @@ async function preprocessAndDispatch({
     api,
     chatMode,
     sendChatMessageToUI,
-    uiCallback
+    uiCallback = null
 }) {
     const trimmedText = textContent.trim();
     const lowerText = trimmedText.toLowerCase();
@@ -24,8 +25,12 @@ async function preprocessAndDispatch({
         let swarmQuery = trimmedText.slice(6).trim();
         if (!swarmQuery) {
             const usageMsg = projectStringHandler.getString('swarmUsage') || "Cú pháp: /swarm <yêu cầu>";
-            sendChatMessageToUI([{ tone: "neutral", message: usageMsg, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
-            await sessionScope.addTurn("model", usageMsg, false);
+            await sessionScope.addTurn("model", usageMsg, false, [], null, null, { type: "info" });
+            await sessionScope.flushImmediately();
+
+            sendChatMessageToUI([
+                createTextSegment({ content: usageMsg, isDone: true, isFinal: true, meta: { totalTurns: sessionScope.getTurns().length } })
+            ], {}, sessionScope);
             return true;
         }
 
@@ -40,10 +45,17 @@ async function preprocessAndDispatch({
             });
         } catch (swarmErr) {
             log.alert("[QueryPreprocessor] Swarm execution failed:", swarmErr);
+            const errText = projectStringHandler.getString('swarmError', swarmErr.message) || `[Swarm Error] ${swarmErr.message}`;
+            
+            await sessionScope.addTurn("model", errText, false, [], null, null, { isError: true, type: "error" });
+            await sessionScope.flushImmediately();
+
             if (uiCallback) {
-                uiCallback('error', `[Swarm Error] ${swarmErr.message}`, { filename: sessionScope.filename });
+                uiCallback('error', errText, { filename: sessionScope.filename });
             }
-            sendChatMessageToUI([{ tone: "serious", message: `[Swarm Error] ${swarmErr.message}`, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
+            sendChatMessageToUI([
+                createErrorSegment({ message: errText, meta: { totalTurns: sessionScope.getTurns().length } })
+            ], {}, sessionScope);
         }
         return true;
     }
@@ -56,9 +68,13 @@ async function preprocessAndDispatch({
         let agentQuery = spaceIdx === -1 ? "" : agentContent.slice(spaceIdx).trim();
 
         if (!agentName) {
-            const usageMsg = "[System] Cú pháp: /agent <agentname> <yêu cầu>";
-            sendChatMessageToUI([{ tone: "neutral", message: usageMsg, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
-            await sessionScope.addTurn("model", usageMsg, false);
+            const usageMsg = projectStringHandler.getString('agentUsage') || "[System] Cú pháp: /agent <agentname> <yêu cầu>";
+            await sessionScope.addTurn("model", usageMsg, false, [], null, null, { type: "info" });
+            await sessionScope.flushImmediately();
+
+            sendChatMessageToUI([
+                createTextSegment({ content: usageMsg, isDone: true, isFinal: true, meta: { totalTurns: sessionScope.getTurns().length } })
+            ], {}, sessionScope);
             return true;
         }
 
@@ -73,7 +89,17 @@ async function preprocessAndDispatch({
             });
         } catch (agentErr) {
             log.alert(`[QueryPreprocessor] Agent ${agentName} execution failed:`, agentErr);
-            sendChatMessageToUI([{ tone: "serious", message: `[Agent Error] ${agentErr.message}`, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
+            const errText = projectStringHandler.getString('agentError', agentErr.message) || `[Agent Error] ${agentErr.message}`;
+            
+            await sessionScope.addTurn("model", errText, false, [], null, null, { isError: true, type: "error", agentName });
+            await sessionScope.flushImmediately();
+
+            if (uiCallback) {
+                uiCallback('error', errText, { filename: sessionScope.filename });
+            }
+            sendChatMessageToUI([
+                createErrorSegment({ message: errText, meta: { agentName, isError: true, totalTurns: sessionScope.getTurns().length } })
+            ], {}, sessionScope);
         }
         return true;
     }
@@ -82,5 +108,6 @@ async function preprocessAndDispatch({
 }
 
 module.exports = {
+    extractCleanPrompt,
     preprocessAndDispatch
 };

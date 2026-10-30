@@ -1,4 +1,5 @@
 import { UIElements, markdownToHTML, addCopyButtons, createMetaRow, enableEditMode } from './domHelpers.js';
+import { appContext, getString } from '../../appContext.js';
 
 export function createSwarmBox(agentName, agentKey, status = 'completed', content = '', thoughts = '', index = null, timestamp = null) {
     let container = UIElements.chatWindow.querySelector(`.swarm-container[data-agent-key="${agentKey}"]`);
@@ -70,19 +71,22 @@ export function createSwarmBox(agentName, agentKey, status = 'completed', conten
                 if (btnRerun) btnRerun.onclick = (e) => {
                     e.stopPropagation();
                     const currentIdx = parseInt(container.dataset.index, 10);
-                    if (window.chatActions?.rerun) window.chatActions.rerun(isNaN(currentIdx) ? turnIndex : currentIdx);
+                    const actions = appContext.getChatActions();
+                    if (actions?.rerun) actions.rerun(isNaN(currentIdx) ? turnIndex : currentIdx);
                 };
                 const btnDelete = metaRow.querySelector('.btn-delete');
                 if (btnDelete) btnDelete.onclick = (e) => {
                     e.stopPropagation();
                     const currentIdx = parseInt(container.dataset.index, 10);
-                    if (window.chatActions?.delete) window.chatActions.delete(isNaN(currentIdx) ? turnIndex : currentIdx);
+                    const actions = appContext.getChatActions();
+                    if (actions?.delete) actions.delete(isNaN(currentIdx) ? turnIndex : currentIdx);
                 };
                 const btnBranch = metaRow.querySelector('.btn-branch');
                 if (btnBranch) btnBranch.onclick = (e) => {
                     e.stopPropagation();
                     const currentIdx = parseInt(container.dataset.index, 10);
-                    if (window.chatActions?.branch) window.chatActions.branch(isNaN(currentIdx) ? turnIndex : currentIdx);
+                    const actions = appContext.getChatActions();
+                    if (actions?.branch) actions.branch(isNaN(currentIdx) ? turnIndex : currentIdx);
                 };
                 const btnEdit = metaRow.querySelector('.btn-edit');
                 if (btnEdit) btnEdit.onclick = (e) => {
@@ -107,7 +111,7 @@ export function appendSwarmSection(bodyEl, thoughts = "", content = "") {
 
         const thoughtHeader = document.createElement('div');
         thoughtHeader.className = 'thought-header';
-        thoughtHeader.textContent = window.getString ? (window.getString('thinkingProcess') || 'THINKING PROCESS') : 'THINKING PROCESS';
+        thoughtHeader.textContent = getString('thinkingProcess') || 'THINKING PROCESS';
         thoughtHeader.addEventListener('click', (e) => {
             e.stopPropagation();
             thoughtContainer.classList.toggle('collapsed');
@@ -160,7 +164,7 @@ export function updateSwarmStreamChunk(seg) {
 
             const thoughtHeader = document.createElement('div');
             thoughtHeader.className = 'thought-header';
-            thoughtHeader.textContent = window.getString ? (window.getString('thinkingProcess') || 'THINKING PROCESS') : 'THINKING PROCESS';
+            thoughtHeader.textContent = getString('thinkingProcess') || 'THINKING PROCESS';
             thoughtHeader.addEventListener('click', (e) => {
                 e.stopPropagation();
                 lastThoughtContainer.classList.toggle('collapsed');

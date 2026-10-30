@@ -1,3 +1,4 @@
+import { appContext, getString } from '../appContext.js';
 import { chatState, clearChatState, setStreamingState } from './chat/chatState.js';
 import { handleStreamingChunk, loadSessionToChat, processSegment } from './chat/messageRenderer.js';
 import { initDragAndDrop, handleFileAttachment, updateAttachmentPreview } from './chat/attachmentManager.js';
@@ -19,6 +20,38 @@ export async function initChat() {
     setupInputListeners();
     setupChatActions();
     initDragAndDrop();
+
+    // Lắng nghe thêm Input và Send Button của Coding Mode
+    const codingInput = document.getElementById('coding-chat-input');
+    const codingSendBtn = document.getElementById('coding-send-button');
+    if (codingSendBtn && !codingSendBtn._hasCodingListener) {
+        codingSendBtn._hasCodingListener = true;
+        const triggerSendCoding = () => {
+            const val = codingInput ? codingInput.value.trim() : '';
+            if (val && appContext.sendMessageCore) {
+                appContext.sendMessageCore(val);
+                if (codingInput) codingInput.value = '';
+            } else if (val) {
+                const mainInput = document.getElementById('chat-input');
+                const mainSend = document.getElementById('send-button');
+                if (mainInput && mainSend) {
+                    mainInput.value = val;
+                    mainSend.click();
+                    if (codingInput) codingInput.value = '';
+                }
+            }
+        };
+
+        codingSendBtn.addEventListener('click', triggerSendCoding);
+        if (codingInput) {
+            codingInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    triggerSendCoding();
+                }
+            });
+        }
+    }
 
     const config = await window.electronAPI.getConfig();
     const codingModeBadge = document.getElementById('coding-mode-badge');
@@ -44,9 +77,11 @@ export async function initChat() {
 
     // Lắng nghe sự kiện truyền phát thời gian thực từ Main Process gửi về Renderer
     window.electronAPI.onBotResponse(({ type, message, meta }) => {
+        const activeFilename = appContext.getActiveFilename();
+
         if (type === 'error') {
             setStreamingState(false);
-            if (meta && meta.filename && window.currentActiveFilename && meta.filename !== window.currentActiveFilename) {
+            if (meta && meta.filename && activeFilename && meta.filename !== activeFilename) {
                 return;
             }
             if (chatState.wrappingbubble) {
@@ -57,14 +92,13 @@ export async function initChat() {
                 chatState.streamingBubble.remove();
                 chatState.streamingBubble = null;
             }
-            addChatMessage('bot', `[ERROR] ${message}`);
+            addChatMessage('bot', `[ERROR] ${message}`, null, "", null, [], null, null, null, { isError: true, type: 'error' });
             return;
         }
 
         if (type !== 'bot') return;
 
-        if (meta && meta.filename && window.currentActiveFilename && meta.filename !== window.currentActiveFilename) {
-            console.log(`Ignoring response from inactive session: ${meta.filename}`);
+        if (meta && meta.filename && activeFilename && meta.filename !== activeFilename) {
             return;
         }
 
@@ -76,14 +110,13 @@ export async function initChat() {
                         chatState.wrappingbubble.dataset.isPlaceholder = "true";
                     }
                 }
-                UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+                if (UIElements.chatWindow) UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
                 return;
             } else {
                 message = [{ message }];
             }
         }
 
-        // Xử lý toàn bộ mảng các phân đoạn stream
         if (Array.isArray(message) && message.length > 0 && message[0].isChunk) {
             for (const seg of message) {
                 handleStreamingChunk(seg);
@@ -91,7 +124,6 @@ export async function initChat() {
             return;
         }
 
-        // Đưa tin nhắn vào hàng đợi xử lý tuần tự để lip-sync hoạt động đồng bộ
         chatState.responseQueue.push(message);
         if (!chatState.isProcessingQueue) {
             chatState.isProcessingQueue = true;
@@ -113,8 +145,10 @@ export async function initChat() {
         }
     });
 
-    // Tải danh sách quá khứ ban đầu
-    UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${window.getString('loadingHistory')}</div>`;
+    // Tải danh sách lịch sử ban đầu
+    if (UIElements.chatWindow) {
+        UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${getString('loadingHistory')}</div>`;
+    }
     await initHistory();
     
     const firstItem = document.querySelector('.sidebar-history-item');

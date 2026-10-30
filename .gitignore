@@ -2,7 +2,7 @@ node_modules
 
 *.log
 
-data/history
+data/historys
 data/logs
 data/temp
 data/models
@@ -29,4 +29,15 @@ lib
 codebase*
 package-lock.json
 projectfile.js
+projectstring.js
 t*.md
+
+deps.html
+deps.svg
+
+jsconfig.json
+trace.js
+
+changes.txt
+
+data/mcpCache/

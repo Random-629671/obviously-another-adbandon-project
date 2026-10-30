@@ -1,5 +1,15 @@
 import { chatState } from './chatState.js';
 import { UIElements } from '../uiMng.js';
+import { appContext, getString } from '../../appContext.js';
+
+function getFilePath(file) {
+    if (!file) return undefined;
+    if (window.electronAPI && typeof window.electronAPI.getPathForFile === 'function') {
+        const p = window.electronAPI.getPathForFile(file);
+        if (p) return p;
+    }
+    return file.path || undefined;
+}
 
 /**
  * Nén hình ảnh về định dạng JPEG, giới hạn độ phân giải FullHD và kiểm soát chất lượng nén.
@@ -18,7 +28,7 @@ async function optimizeImage(file, maxWidth = 1920, maxHeight = 1080, quality = 
                     width = maxWidth;
                 }
                 if (height > maxHeight) {
-                    width = Math.round((width * maxHeight) / height);
+                    width = Math.round((height * maxHeight) / height);
                     height = maxHeight;
                 }
 
@@ -159,13 +169,16 @@ export function updateAttachmentPreview() {
 
 export async function handleFileAttachment(file) {
     const ext = file.name.split('.').pop().toLowerCase();
-    const imageExtensions = window.projectConstants.extensions.image;
-    const videoExtensions = window.projectConstants.extensions.video;
-    const textExtensions = window.projectConstants.extensions.text;
+    const constants = appContext.getProjectConstants();
+    const imageExtensions = constants.extensions?.image || ["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tiff"];
+    const videoExtensions = constants.extensions?.video || ["mp4", "mov", "avi", "mkv", "webm", "ogg", "wmv", "flv", "3gp"];
+    const textExtensions = constants.extensions?.text || ["js", "json", "css", "py", "md", "txt", "html", "cpp", "c", "sh", "bat", "ts", "jsx", "tsx", "ini", "cfg", "conf", "yaml", "yml"];
 
     const isImage = file.type.startsWith('image/') || imageExtensions.includes(ext);
     const isVideo = file.type.startsWith('video/') || videoExtensions.includes(ext);
     const isText = file.type.startsWith('text/') || textExtensions.includes(ext);
+
+    const filePath = getFilePath(file);
 
     let mimeType = file.type;
     if (!mimeType) {
@@ -184,7 +197,7 @@ export async function handleFileAttachment(file) {
                 type: 'image',
                 name: file.name,
                 mimeType: optimized.mimeType,
-                path: file.path, 
+                path: filePath, 
                 data: optimized.base64,
                 previewUrl: URL.createObjectURL(file)
             });
@@ -195,7 +208,7 @@ export async function handleFileAttachment(file) {
                     type: 'video',
                     name: file.name,
                     mimeType: mimeType || 'video/mp4',
-                    path: file.path,
+                    path: filePath,
                     frames: optimized.frames,
                     data: optimized.frames[0]?.base64 || null,
                     previewUrl: URL.createObjectURL(file)
@@ -205,11 +218,11 @@ export async function handleFileAttachment(file) {
             chatState.attachedFiles.push({
                 type: 'text',
                 name: file.name,
-                path: file.path,
+                path: filePath,
                 previewUrl: null
             });
         } else {
-            alert(window.getString('unsupportedFile', file.name));
+            alert(getString('unsupportedFile', file.name));
         }
     } catch (err) {
         console.error("Tối ưu hóa tệp đính kèm thất bại, fallback dùng file gốc:", err);
@@ -217,7 +230,7 @@ export async function handleFileAttachment(file) {
             type: isImage ? 'image' : (isVideo ? 'video' : 'text'),
             name: file.name,
             mimeType: mimeType,
-            path: file.path,
+            path: filePath,
             previewUrl: isText ? null : URL.createObjectURL(file)
         });
     } finally {

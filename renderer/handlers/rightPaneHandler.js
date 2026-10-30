@@ -1,3 +1,6 @@
+import { renderJsonForm } from './ui/jsonFormRenderer.js';
+import { setNestedValue } from './ui/objectPath.js';
+
 let modelParamsData = {};
 let configData = {};
 
@@ -11,10 +14,10 @@ export async function initRightPane() {
     const addParamForm = document.getElementById('add-param-form');
     const confirmAddParamBtn = document.getElementById('confirm-add-param-button');
 
-    modelParamsData = await window.electronAPI.getConfigFile('model_param.json');
-    configData = await window.electronAPI.getConfig();
+    modelParamsData = (await window.electronAPI.getConfigFile('model_param.json')) || {};
+    configData = (await window.electronAPI.getConfig()) || {};
 
-    if (!modelParamsData) {
+    if (!modelParamsData || Object.keys(modelParamsData).length === 0) {
         paramsContainer.innerHTML = 'Error loading model parameters.';
         return;
     }
@@ -28,12 +31,12 @@ export async function initRightPane() {
         const key = document.getElementById('new-param-key').value.trim();
         const type = document.getElementById('new-param-type').value;
 
-        if (!key || !selectedModel) return;
+        if (!key || !selectedModel || !modelParamsData[selectedModel]) return;
 
         let defaultValue = "";
         if (type === "number") defaultValue = 1.0;
         else if (type === "boolean") defaultValue = false;
-        else if (type === "object") defaultValue = {}; 
+        else if (type === "object") defaultValue = {};
 
         if (!modelParamsData[selectedModel].params) {
             modelParamsData[selectedModel].params = {};
@@ -77,8 +80,11 @@ export async function initRightPane() {
     saveButton.addEventListener('click', async () => {
         const selectedModel = modelSelect.value;
         const selectedProvider = providerSelect.value;
-        const modelConfig = modelParamsData[selectedModel];
 
+        const freshModelParams = (await window.electronAPI.getConfigFile('model_param.json')) || {};
+        const freshConfig = (await window.electronAPI.getConfigFile('config.json')) || {};
+
+        const modelConfig = freshModelParams[selectedModel];
         if (!modelConfig) return;
 
         modelConfig.params = {};
@@ -88,7 +94,7 @@ export async function initRightPane() {
             const keyPath = JSON.parse(input.dataset.keyPath);
             let val = input.value;
             if (input.type === 'number') {
-                val = parseFloat(val);
+                val = parseFloat(val) || 0;
             } else if (input.type === 'checkbox') {
                 val = input.checked;
             } else if (input.tagName.toLowerCase() === 'textarea') {
@@ -98,6 +104,7 @@ export async function initRightPane() {
             setNestedValue(modelConfig.params, keyPath, val);
         });
 
+        if (!modelConfig.capacity) modelConfig.capacity = {};
         const capacityInputs = paramsContainer.querySelectorAll('.capacity-input');
         capacityInputs.forEach(input => {
             const key = input.dataset.key;
@@ -112,22 +119,23 @@ export async function initRightPane() {
 
         const resModel = await window.electronAPI.saveConfigFile({
             filename: 'model_param.json',
-            data: modelParamsData
+            data: freshModelParams
         });
 
-        if (configData) {
-            configData.provider = selectedProvider;
-            if (!configData.apis) configData.apis = {};
-            if (!configData.apis[selectedProvider]) configData.apis[selectedProvider] = {};
-            configData.apis[selectedProvider].model = selectedModel;
+        freshConfig.provider = selectedProvider;
+        if (!freshConfig.apis) freshConfig.apis = {};
+        if (!freshConfig.apis[selectedProvider]) freshConfig.apis[selectedProvider] = {};
+        freshConfig.apis[selectedProvider].model = selectedModel;
 
-            await window.electronAPI.saveConfigFile({
-                filename: 'config.json',
-                data: configData
-            });
-        }
+        const resConfig = await window.electronAPI.saveConfigFile({
+            filename: 'config.json',
+            data: freshConfig
+        });
 
-        if (resModel.success) {
+        modelParamsData = freshModelParams;
+        configData = freshConfig;
+
+        if (resModel.success && resConfig.success) {
             saveButton.textContent = 'Applied Successfully!';
         } else {
             saveButton.textContent = 'Apply Failed!';
@@ -144,72 +152,6 @@ export async function initRightPane() {
                 opt.value = modelName;
                 opt.textContent = modelName;
                 modelSelect.appendChild(opt);
-            }
-        });
-    }
-
-    function renderRecursiveFields(obj, container, path = []) {
-        Object.keys(obj).forEach(key => {
-            const val = obj[key];
-            const currentPath = path.concat(key);
-
-            if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
-                if (Object.keys(val).length === 0) {
-                    const group = document.createElement('div');
-                    group.className = 'param-group';
-
-                    const label = document.createElement('label');
-                    label.textContent = `${key} (JSON Object)`;
-
-                    const textarea = document.createElement('textarea');
-                    textarea.className = 'param-input';
-                    textarea.value = '{}';
-                    textarea.rows = 3;
-                    textarea.dataset.keyPath = JSON.stringify(currentPath);
-
-                    group.appendChild(label);
-                    group.appendChild(textarea);
-                    container.appendChild(group);
-                } else {
-                    const parentLabel = document.createElement('span');
-                    parentLabel.className = 'nested-label';
-                    parentLabel.textContent = key;
-                    container.appendChild(parentLabel);
-
-                    const nestedDiv = document.createElement('div');
-                    nestedDiv.className = 'nested-container';
-                    
-                    container.appendChild(nestedDiv);
-                    renderRecursiveFields(val, nestedDiv, currentPath);
-                }
-            } else {
-                const group = document.createElement('div');
-                group.className = 'param-group';
-
-                const label = document.createElement('label');
-                label.textContent = key;
-
-                let input;
-                if (typeof val === 'number') {
-                    input = document.createElement('input');
-                    input.type = 'number';
-                    input.step = key.includes('temp') || key.includes('p') ? '0.05' : '1';
-                    input.value = val;
-                } else if (typeof val === 'boolean') {
-                    input = document.createElement('input');
-                    input.type = 'checkbox';
-                    input.checked = val;
-                } else {
-                    input = document.createElement('input');
-                    input.type = 'text';
-                    input.value = val || '';
-                }
-                input.className = 'param-input';
-                input.dataset.keyPath = JSON.stringify(currentPath);
-
-                group.appendChild(label);
-                group.appendChild(input);
-                container.appendChild(group);
             }
         });
     }
@@ -268,23 +210,16 @@ export async function initRightPane() {
         paramsContainer.appendChild(paramTitle);
 
         if (modelConfig.params) {
-            renderRecursiveFields(modelConfig.params, paramsContainer);
-        }
-    }
-
-    function setNestedValue(obj, path, value) {
-        let current = obj;
-        for (let i = 0; i < path.length - 1; i++) {
-            const part = path[i];
-            if (part === '__proto__' || part === 'constructor' || part === 'prototype') {
-                return; 
-            }
-            if (!current[part]) current[part] = {};
-            current = current[part];
-        }
-        const lastPart = path[path.length - 1];
-        if (lastPart !== '__proto__' && lastPart !== 'constructor' && lastPart !== 'prototype') {
-            current[lastPart] = value;
+            renderJsonForm(modelConfig.params, paramsContainer, {
+                fieldClass: 'param-group',
+                inputClass: 'param-input',
+                labelClass: '',
+                nestedLabelClass: 'nested-label',
+                nestedContainerClass: 'nested-container',
+                formatLabel: (k) => k,
+                handleEmptyObject: true,
+                numberStep: (k) => (k.includes('temp') || k.includes('p') ? '0.05' : '1')
+            });
         }
     }
 }

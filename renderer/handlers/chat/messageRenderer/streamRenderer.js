@@ -1,12 +1,14 @@
 import { chatState, setStreamingState } from '../chatState.js';
 import { UIElements, addChatMessage, markdownToHTML, addCopyButtons, updateSwarmStreamChunk } from '../../uiMng.js';
 import { updateTokenEstimate } from './typeAndAudio.js';
+import { appContext, getString } from '../../../appContext.js';
 
 export function requestStreamRender() {
     if (chatState.streamUpdateTimeout) return;
     
     const now = Date.now();
-    const interval = window.projectConstants?.typing?.streamRenderIntervalMs;
+    const constants = appContext.getProjectConstants();
+    const interval = constants?.typing?.streamRenderIntervalMs || 60;
     const renderDelay = Math.max(0, interval - (now - chatState.lastStreamUpdate)); 
     
     chatState.streamUpdateTimeout = setTimeout(() => {
@@ -31,7 +33,7 @@ export function requestStreamRender() {
                 hasContent = true;
                 hasNormalContent = true;
             } else {
-                activeMsgText.style.display = 'none'; // Ẩn phần văn bản khi chưa có nội dung để tránh hiển thị bong bóng trống
+                activeMsgText.style.display = 'none';
             }
         }
         
@@ -42,7 +44,7 @@ export function requestStreamRender() {
                 hasContent = true;
                 const headerEl = thoughtContainer.querySelector('.thought-header');
                 if (headerEl && !headerEl.textContent) {
-                    headerEl.textContent = window.getString('thinkingProcess') || 'THINKING PROCESS';
+                    headerEl.textContent = getString('thinkingProcess');
                 }
                 const thoughtContent = thoughtContainer.querySelector('.thought-content');
                 if (thoughtContent) {
@@ -51,7 +53,6 @@ export function requestStreamRender() {
             }
         }
         
-        // Cập nhật hiển thị của bong bóng chat dựa trên việc có nội dung (text hoặc thoughts) hay chưa
         if (bubble) {
             const isThoughtInsideBubble = thoughtContainer && bubble.contains(thoughtContainer);
             const shouldShowBubble = hasNormalContent || (isThoughtInsideBubble && chatState.streamingBubble._accumulatedThoughts?.trim());
@@ -78,8 +79,16 @@ export function handleStreamingChunk(seg) {
         }
     }
 
-    if (seg.type === "swarm_step") {
-        updateSwarmStreamChunk(seg);
+    const type = seg.type || (seg.tone === "swarm-step" || seg.tone === "swarm_step" ? "swarm_step" : (seg.tone === "thinking" || seg.isThought ? "thought" : "text"));
+    const content = seg.content !== undefined ? seg.content : seg.message;
+
+    if (type === "swarm_step") {
+        const normalizedSeg = {
+            ...seg,
+            type: "swarm_step",
+            message: content || ""
+        };
+        updateSwarmStreamChunk(normalizedSeg);
         if (seg.isFinal) {
             setStreamingState(false);
             updateTokenEstimate();
@@ -87,55 +96,53 @@ export function handleStreamingChunk(seg) {
         return;
     }
 
-    if (seg.type === "tool_call" || seg.type === "tool_result") {
+    if (type === "tool_call" || type === "tool_result") {
         addChatMessage('bot', seg);
         return;
     }
 
-    const hasMessage = seg.content && seg.content !== "...";
-    if (!chatState.streamingBubble && (hasMessage || seg.type === "thought")) {
+    const hasMessage = content && content !== "...";
+    if (!chatState.streamingBubble && (hasMessage || type === "thought")) {
         chatState.streamingBubble = addChatMessage('bot', { type: "text", content: "" });
         chatState.streamingBubble._accumulatedText = "";
         chatState.streamingBubble._accumulatedThoughts = "";
         
-        // Mặc định ẩn message-text của bong bóng mới tạo khi bắt đầu stream
         const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
         if (activeMsgText) {
             activeMsgText.style.display = 'none';
         }
         
-        // Mặc định ẩn luôn chat-bubble để tránh hiển thị một bong bóng xám trống rỗng khi chưa có text/thoughts
         const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
         if (bubble) {
             bubble.style.display = 'none';
         }
     }
 
-    if (seg.content && seg.content !== "...") {
-        if (seg.type === "thought") {
+    if (content && content !== "...") {
+        if (type === "thought") {
             let thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
             if (thoughtContainer) {
                 thoughtContainer.style.display = 'block';
                 const headerEl = thoughtContainer.querySelector('.thought-header');
                 if (headerEl && !headerEl.textContent) {
-                    headerEl.textContent = window.getString('thinkingProcess') || 'THINKING PROCESS';
+                    headerEl.textContent = getString('thinkingProcess');
                 }
             }
             if (!chatState.streamingBubble._accumulatedThoughts) {
                 chatState.streamingBubble._accumulatedThoughts = "";
             }
-            chatState.streamingBubble._accumulatedThoughts += seg.content;
+            chatState.streamingBubble._accumulatedThoughts += content;
             requestStreamRender();
         } else {
             if (chatState.streamingBubble) {
-                if (seg.type === "error") {
+                if (type === "error" || seg.tone === "serious") {
                     chatState.streamingBubble.classList.add('error');
-                } else if (seg.type === "warning") {
+                } else if (type === "warning") {
                     chatState.streamingBubble.classList.add('warning');
-                } else if (seg.type === "info") {
+                } else if (type === "info") {
                     chatState.streamingBubble.classList.add('info');
                 }
-                chatState.streamingBubble._accumulatedText += seg.content;
+                chatState.streamingBubble._accumulatedText += content;
                 requestStreamRender();
             }
         }
@@ -159,13 +166,12 @@ export function handleStreamingChunk(seg) {
                 const finalContent = chatState.streamingBubble._accumulatedText || "";
                 const hasThoughtsContent = chatState.streamingBubble._accumulatedThoughts && chatState.streamingBubble._accumulatedThoughts.trim().length > 0;
                 
-                // Chỉ xóa bong bóng nếu cả nội dung văn bản và nội dung suy nghĩ đều rỗng
                 if (!finalContent.trim() && !hasThoughtsContent) {
                     chatState.streamingBubble.remove();
                 } else {
                     const isThoughtInsideBubble = thoughtContainer && bubble && bubble.contains(thoughtContainer);
                     const shouldShowBubble = (finalContent.trim().length > 0) || (isThoughtInsideBubble && hasThoughtsContent);
-                    if (bubble) bubble.style.display = shouldShowBubble ? 'block' : 'none'; // Đảm bảo hiển thị bong bóng rõ ràng chỉ khi cần thiết
+                    if (bubble) bubble.style.display = shouldShowBubble ? 'block' : 'none';
                     
                     if (finalContent.trim()) {
                         activeMsgText.innerHTML = markdownToHTML(finalContent);
@@ -183,7 +189,7 @@ export function handleStreamingChunk(seg) {
                     thoughtContainer.classList.add('collapsed');
                     const headerEl = thoughtContainer.querySelector('.thought-header');
                     if (headerEl) {
-                        headerEl.textContent = window.getString('thinkingProcess') || 'THINKING PROCESS';
+                        headerEl.textContent = getString('thinkingProcess');
                     }
                     const thoughtContent = thoughtContainer.querySelector('.thought-content');
                     if (thoughtContent) {

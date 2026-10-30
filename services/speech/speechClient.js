@@ -6,6 +6,11 @@ const { STT_MODEL_PATH, TTS_PIPER_MODEL, SPEECH_DAEMON_PORT, TEMP_PATH } = requi
 const projectConstantsHandler = require('../../utils/config/projectConstantsHandler');
 const stateManager = require('../session/stateManager');
 
+function getAuthHeader() {
+    const token = process.env.INTERNAL_AUTH_TOKEN;
+    return token ? { 'Authorization': `Bearer ${token}` } : {};
+}
+
 function transcribeAudio(filePath) {
     return new Promise((resolve, reject) => {
         log.info('STT Service', `Requesting transcription for: ${path.basename(filePath)}`);
@@ -22,7 +27,8 @@ function transcribeAudio(filePath) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(requestData)
+                'Content-Length': Buffer.byteLength(requestData),
+                ...getAuthHeader()
             }
         };
 
@@ -72,7 +78,7 @@ async function synthesizeSpeech(segment) {
         }
 
         await fs.ensureDir(TEMP_PATH);
-        const uniqueId = `tts_output_${Date.now()}.wav`;
+        const uniqueId = `tts_output_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.wav`;
         const outputPath = path.join(TEMP_PATH, uniqueId);
 
         const state = stateManager.getState();
@@ -98,7 +104,8 @@ async function synthesizeSpeech(segment) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(requestData)
+                'Content-Length': Buffer.byteLength(requestData),
+                ...getAuthHeader()
             }
         };
 

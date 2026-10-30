@@ -1,48 +1,69 @@
 const log = require('../../../utils/core/logger.js');
-const stateManager = require('../../session/stateManager.js');
-const rateLimiter = require('../../../utils/core/rateLimiter.js');
-const { estimateSessionTokens } = require('./tokenEstimator.js');
+const agentManager = require('../../swarm/agentManager.js');
+const projectStringHandler = require('../../../utils/config/projectStringHandler.js');
+const { runToolCallingLoop, createErrorSegment } = require('./toolExecutor.js');
 
+/**
+ * Thực thi đặc vụ độc lập theo lệnh /agent <agentName> <query>
+ */
 async function executeIndependentAgent({
     agentName,
     agentQuery,
     sessionScope,
     api,
-    chatMode,
+    chatMode = "normal",
     sendChatMessageToUI
 }) {
-    const agentManager = require('../../swarm/agentManager.js');
-
     log.info(`[Orchestrator] Khởi chạy đặc vụ độc lập: "${agentName}" cho truy vấn: "${agentQuery}"`);
 
+    const agentConfig = await agentManager.getAgent(agentName);
     const agentSystemPrompt = await agentManager.getAgentSystemPrompt(agentName);
-    const state = stateManager.getState();
-    const originalSystem = state.config.overrideSystemInstruction;
-    state.config.overrideSystemInstruction = agentSystemPrompt;
 
     const turns = sessionScope.getTurns();
-    const lastModelIndex = turns.length - 2;
-    const historyTurns = turns.slice(0, lastModelIndex + 1);
+    
+    let promptIndex = turns.length - 1;
+    for (let i = turns.length - 1; i >= 0; i--) {
+        if (turns[i].role === "user") {
+            promptIndex = i;
+            break;
+        }
+    }
+
+    const historyTurns = turns.slice(0, promptIndex).filter(t => !t.metadata?.isSwarmInternal);
     const promptTurn = { role: "user", text: agentQuery || "Bắt đầu làm việc." };
 
+    const requestContext = {
+        systemInstructionOverride: agentSystemPrompt,
+        activeAgentKey: agentName
+    };
+
     try {
-        let agentResponse = "";
-
-        await rateLimiter.schedule(() => api.sendMessage([promptTurn], historyTurns, (chunk) => {
-            agentResponse += chunk;
-            sendChatMessageToUI([{ tone: "neutral", message: chunk, isChunk: true, isDone: false, isThought: false }], {}, sessionScope);
-        }));
-
-        await sessionScope.addTurn("model", agentResponse, false);
-
-        const totalTokens = estimateSessionTokens(sessionScope.getTurns());
-        sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], { totalTokens }, sessionScope);
+        await runToolCallingLoop({
+            sessionScope,
+            api,
+            sendChatMessageToUI,
+            getPromptTurns: () => [promptTurn],
+            historyTurns,
+            maxLoops: 5,
+            chatMode: "normal",
+            uiType: "text",
+            agentConfig,
+            autoCommitHooks: true,
+            requestContext
+        });
     } catch (err) {
         log.alert(`[Orchestrator] Lỗi thực thi đặc vụ độc lập ${agentName}:`, err);
-        sendChatMessageToUI([{ tone: "serious", message: `[Agent Error] ${err.message}`, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
+        const errTemplate = projectStringHandler.getString('agentError') || "⚠️ **[Agent Error]** {0}";
+        const errText = errTemplate.replace('{0}', err.message || '');
+        
+        sendChatMessageToUI([
+            createErrorSegment({
+                message: errText,
+                meta: { agentName, totalTurns: sessionScope.getTurns().length }
+            })
+        ], {}, sessionScope);
+        
         throw err;
-    } finally {
-        state.config.overrideSystemInstruction = originalSystem;
     }
 }
 

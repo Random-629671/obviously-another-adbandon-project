@@ -1,24 +1,22 @@
+const path = require('path');
 const { nanoid } = require('nanoid');
 const log = require('../../utils/core/logger.js');
 const fileManager = require('../../utils/core/fileMng.js');
 
 class Session {
-    // Lưu vết tất cả các phiên trò chuyện đang hoạt động trong bộ nhớ RAM
     static activeSessions = new Set();
 
-    constructor(existingSessionId = null, filename = null) {
+    constructor(existingSessionId = null, filename = null, initialSystemInstruction = "") {
         this.sessionId = existingSessionId || nanoid(16);
         this.lastMessageTime = new Date();
         this.turns = [];
-        this.filename = filename; // Lưu vết tên file tương ứng của session
+        this.filename = filename;
+        this.systemInstruction = initialSystemInstruction || "";
         
-        // Trì hoãn ghi đĩa (Debounced Flush) nhằm tiết kiệm I/O đĩa cứng tối ưu
         this.flushTimeout = null;
         this.writeQueue = Promise.resolve();
         
         this.isInited = this.init(filename);
-
-        // Đăng ký phiên vào danh sách theo dõi tĩnh
         Session.activeSessions.add(this);
 
         log.info(`Session ${this.sessionId} initialized.`);
@@ -26,10 +24,31 @@ class Session {
 
     async init(filename) {
         try {
-            await fileManager.initSessionHistory(this.sessionId, {}, "", filename);
+            await fileManager.initSessionHistory(this.sessionId, {}, this.systemInstruction, filename);
+            const sessionFile = filename || (fileManager.currentSessionHistoryPath() ? path.basename(fileManager.currentSessionHistoryPath()) : `${this.sessionId}.json`);
+            const existingData = await fileManager.readHistorySession(sessionFile);
+            if (existingData) {
+                if (Array.isArray(existingData.turns) && this.turns.length === 0) {
+                    this.turns = [...existingData.turns];
+                }
+                if (existingData.systemInstruction && !this.systemInstruction) {
+                    this.systemInstruction = existingData.systemInstruction;
+                }
+            }
         } catch (e) {
             log.alert("Failed to init the session", e);
         }
+    }
+
+    getSystemInstruction() {
+        return this.systemInstruction;
+    }
+
+    async setSystemInstruction(newInstruction) {
+        await this.isInited;
+        this.systemInstruction = newInstruction || "";
+        await this.flushImmediately();
+        log.info(`[Session] Updated system instruction for ${this.sessionId}`);
     }
 
     async addTurn(role, text, isThought = false, attachments = [], toolCalls = null, toolResult = null, metadata = null) {
@@ -41,11 +60,10 @@ class Session {
 
         if (toolCalls) turn.toolCalls = toolCalls;
         if (toolResult) turn.toolResult = toolResult;
-        if (metadata) turn.metadata = metadata; // Ghi nhận metadata tùy chỉnh của Swarm / Agent
+        if (metadata) turn.metadata = metadata;
 
         this.turns.push(turn);
         
-        // Trì hoãn ghi đĩa (Debounce) để gom cụm các lượt ghi liên tiếp trong 1.5s
         if (this.flushTimeout) {
             clearTimeout(this.flushTimeout);
         }
@@ -53,26 +71,30 @@ class Session {
         this.flushTimeout = setTimeout(() => {
             this.writeQueue = this.writeQueue.then(async () => {
                 try {
-                    const sessionFile = this.filename || `${this.sessionId}.json`;
+                    const sessionFile = this.filename || (fileManager.currentSessionHistoryPath() ? path.basename(fileManager.currentSessionHistoryPath()) : `${this.sessionId}.json`);
                     const sessionData = await fileManager.readHistorySession(sessionFile);
                     if (sessionData) {
-                        sessionData.turns = this.turns;
+                        sessionData.turns = [...this.turns];
+                        sessionData.systemInstruction = this.systemInstruction || sessionData.systemInstruction || "";
                         await fileManager.writeHistorySession(sessionFile, sessionData);
                         log.info(`[Session] Debounced disk flush completed for: ${sessionFile}`);
                     } else {
-                        await fileManager.appendTurnToSession(this.sessionId, turn);
+                        const initialStructure = {
+                            title: "New Conversation",
+                            modelParam: {},
+                            systemInstruction: this.systemInstruction || "",
+                            turns: [...this.turns]
+                        };
+                        await fileManager.writeHistorySession(sessionFile, initialStructure);
+                        log.info(`[Session] Debounced disk flush created session with all turns for: ${sessionFile}`);
                     }
                 } catch (e) {
-                    log.alert("Error flusing debounced session turns to disk:", e);
+                    log.alert("Error flushing debounced session turns to disk:", e);
                 }
             });
         }, 1500);
     }
 
-    /**
-     * Đồng bộ khẩn cấp lập tức (Emergency Immediate Flush)
-     * Ngăn chặn hoàn toàn việc mất mát dữ liệu turns khi tắt ứng dụng hoặc kết thúc session
-     */
     async flushImmediately() {
         if (this.flushTimeout) {
             clearTimeout(this.flushTimeout);
@@ -80,22 +102,30 @@ class Session {
         }
         await this.isInited;
 
-        // Đóng gói tác vụ ghi vào hàng đợi tuần tự để tránh tranh chấp I/O đĩa cứng
         this.writeQueue = this.writeQueue.then(async () => {
             try {
-                const sessionFile = this.filename || `${this.sessionId}.json`;
+                const sessionFile = this.filename || (fileManager.currentSessionHistoryPath() ? path.basename(fileManager.currentSessionHistoryPath()) : `${this.sessionId}.json`);
                 const sessionData = await fileManager.readHistorySession(sessionFile);
                 if (sessionData) {
-                    sessionData.turns = this.turns;
+                    sessionData.turns = [...this.turns];
+                    sessionData.systemInstruction = this.systemInstruction || sessionData.systemInstruction || "";
                     await fileManager.writeHistorySession(sessionFile, sessionData);
                     log.info(`[Session] Emergency immediate disk flush completed for: ${sessionFile}`);
+                } else {
+                    const initialStructure = {
+                        title: "New Conversation",
+                        modelParam: {},
+                        systemInstruction: this.systemInstruction || "",
+                        turns: [...this.turns]
+                    };
+                    await fileManager.writeHistorySession(sessionFile, initialStructure);
+                    log.info(`[Session] Emergency immediate disk flush created session with all turns for: ${sessionFile}`);
                 }
             } catch (e) {
                 log.alert("[Session] Emergency immediate flush failed:", e);
             }
         });
 
-        // Chờ đợi Promise ghi đĩa thực tế hoàn tất trước khi giải phóng luồng
         await this.writeQueue;
     }
 
@@ -108,6 +138,10 @@ class Session {
     }
 
     async endSession() {
+        if (this.flushTimeout) {
+            clearTimeout(this.flushTimeout);
+            this.flushTimeout = null;
+        }
         await this.flushImmediately();
         Session.activeSessions.delete(this);
         log.info(`Session ${this.sessionId} ended.`);

@@ -4,9 +4,9 @@ const log = require('../../utils/core/logger.js');
 const projectStringHandler = require('../../utils/config/projectStringHandler.js');
 const fileManager = require('../../utils/core/fileMng.js');
 const globalState = require('../../utils/core/globalState.js');
-const stateManager = require('../session/stateManager.js');
 const { executeStructuredSwarm } = require('./structuredSwarm.js');
 const { executeUnstructuredSwarm } = require('./unstructuredSwarm.js');
+const { createTextSegment, createErrorSegment } = require('../core/orchestrator/segmentFactory.js');
 
 const flowPath = path.join(__dirname, '../../data/prompt/flow.json');
 
@@ -58,13 +58,9 @@ async function executeSwarm({
     const flowConfig = flowsData.flows[flowName] || flowsData.flows["default"];
     log.info(`[SwarmOrchestrator] Thực thi luồng: "${flowName}" (loại: ${flowConfig.type})`);
 
-    const state = stateManager.getState();
-    const originalSystemPrompt = state.config.overrideSystemInstruction;
-    const originalActiveAgentKey = state.config.activeAgentKey;
-
     const turns = sessionScope.getTurns();
-    const historyTurns = turns.slice(0, turns.length - 1);
-    const initialTurnsCount = sessionScope.getTurns().length;
+    const rawHistoryTurns = turns.slice(0, turns.length - 1);
+    const historyTurns = rawHistoryTurns.filter(t => !t.metadata?.isSwarmInternal);
 
     try {
         if (flowConfig.type === "structured") {
@@ -75,9 +71,7 @@ async function executeSwarm({
                 api,
                 sendChatMessageToUI,
                 isSessionActive,
-                initialTurnsCount,
-                historyTurns,
-                originalSystemPrompt
+                historyTurns
             });
         } else if (flowConfig.type === "unstructured") {
             await executeUnstructuredSwarm({
@@ -87,26 +81,31 @@ async function executeSwarm({
                 api,
                 sendChatMessageToUI,
                 isSessionActive,
-                historyTurns,
-                originalSystemPrompt
+                historyTurns
             });
         }
 
         const totalTokens = estimateSessionTokens(sessionScope.getTurns());
-        sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], { totalTokens }, sessionScope);
+        sendChatMessageToUI([
+            createTextSegment({ isDone: true, isFinal: true, meta: { totalTokens } })
+        ], { totalTokens }, sessionScope);
 
     } catch (error) {
         log.alert("[SwarmOrchestrator] Thất bại khi thực thi Agent Swarm loop", error);
         const errorMsg = projectStringHandler.getString('swarmError', error.message);
-        sendChatMessageToUI([{ tone: "serious", message: errorMsg, isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
+        
+        sendChatMessageToUI([
+            createErrorSegment({ message: errorMsg })
+        ], {}, sessionScope);
+
         if (isSessionActive()) {
-            await sessionScope.addTurn("model", errorMsg, false);
+            await sessionScope.addTurn("model", errorMsg, false, [], null, null, { isError: true, type: "error" });
         }
     } finally {
-        state.config.overrideSystemInstruction = originalSystemPrompt;
-        state.config.activeAgentKey = originalActiveAgentKey;
         globalState.clearStreaming(runId);
-        sendChatMessageToUI([{ tone: "neutral", message: "", isChunk: true, isDone: true, isFinal: true }], {}, sessionScope);
+        sendChatMessageToUI([
+            createTextSegment({ isDone: true, isFinal: true })
+        ], {}, sessionScope);
     }
 }
 

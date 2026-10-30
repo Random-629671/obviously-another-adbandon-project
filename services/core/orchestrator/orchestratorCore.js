@@ -19,7 +19,6 @@ async function sendMessage(options) {
         attachments = message.attachments || [];
     }
 
-    // Ghi nhận lượt người gửi vào session bối cảnh trước khi xử lý
     const initialTurnsCount = sessionScope.getTurns().length;
     await sessionScope.addTurn(role, textContent, false, attachments);
 

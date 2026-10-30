@@ -54,7 +54,7 @@ class RateLimiter {
                 success = true;
             } catch (error) {
                 lastError = error;
-                if (this.isRateLimitError(error) && attempt < maxRetries) {
+                if (this.isRateLimitError(error) && attempt <= maxRetries) {
                     const backoffMs = Math.pow(2, attempt) * 2000 + Math.floor(Math.random() * 1000);
                     log.warn(`[RateLimiter] Phát hiện lỗi HTTP 429 / Rate Limit (Thử lại ${attempt}/${maxRetries}). Đợi ${backoffMs}ms...`);
                     await new Promise(r => setTimeout(r, backoffMs));

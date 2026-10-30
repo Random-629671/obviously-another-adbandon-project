@@ -15,11 +15,13 @@
     "promptNewTitle": "Nhập tiêu đề mới:",
     "swarmActivated": "Chế độ Đa Đặc Vụ (Agent Swarm) đã được kích hoạt!",
     "swarmUsage": "ℹ️ **Chế độ Đa Đặc Vụ (Agent Swarm) đã được kích hoạt!**\n\nBạn vui lòng nhập cú pháp:\n`/swarm <yêu cầu cần phân tích và lập trình>`\n\n*Ví dụ:* `/swarm Viết thuật toán Dijkstra tối ưu bằng TypeScript kèm unit test và giải thích chi tiết.`\n\n",
+    "agentUsage": "ℹ️ **Chế độ Đặc Vụ Độc Lập (/agent)**\n\nCú pháp:\n`/agent <agentname> <yêu cầu>`\n\n*Ví dụ:* `/agent coder Viết hàm binary search trong Python`",
     "swarmStatusStarting": "🤖 **[Agent Swarm] Đang khởi động Hội đồng Đa Đặc Vụ...**\n\n💬 *Yêu cầu:* \"{0}\"\n\n👨‍💻 **Bước 1: {1}** đang phác thảo giải pháp kỹ thuật...\n\n",
     "swarmStatusReviewerStep": "\n\n🔍 **Bước 2: {0}** đang kiểm tra bảo mật, phân tích hiệu năng và phản biện...\n\n",
     "swarmStatusConsolidatorStep": "\n\n👑 **Bước 3: Alex (Consolidator)** đang tổng hợp tất cả cải tiến và hoàn thiện mã nguồn tối ưu...\n\n",
     "swarmStatusDoneThoughts": "🤖 **[Agent Swarm] Đội ngũ Đặc vụ đã thảo luận xong...**\n\n💬 *Yêu cầu:* \"{0}\"\n\n👨‍💻 **Bước 1: {1} (Bản phác thảo sơ bộ):**\n\n{2}\n\n🔍 **Bước 2: {3} (Phân tích & Phản biện khắt khe):**\n\n{4}",
     "swarmError": "⚠️ **[Lỗi Swarm]** Có vấn đề xảy ra trong quá trình đặc vụ phản biện: {0}",
+    "agentError": "⚠️ **[Lỗi Đặc Vụ]** {0}",
     "safeguardLoopDetected": "⚠️ **System Safeguard:** Đã chặn bẫy lặp vô hạn. Công cụ `{0}` liên tiếp trả về lỗi với cùng đối số đầu vào.",
     "newSessionStarted": "Bắt đầu cuộc trò chuyện mới. Hãy hỏi tôi bất cứ điều gì!",
     "newChatTitle": "Cuộc trò chuyện mới",
@@ -33,7 +35,10 @@
     "moveOption": "📁 Di chuyển",
     "rootOption": "Thư mục gốc",
     "swarmCoderRole": "Chuyên gia Phát triển Phần mềm",
-    "swarmReviewerRole": "Chuyên gia Đánh giá Mã nguồn & QA"
+    "swarmReviewerRole": "Chuyên gia Đánh giá Mã nguồn & QA",
+    "swarmCoderInstructions": "Hãy xây dựng giải pháp và viết mã nguồn thật chi tiết, tối ưu, dễ đọc và giải thích các điểm quan trọng trong giải thuật của bạn.",
+    "swarmReviewerInstructions": "Hãy đóng vai trò chuyên gia kiểm thử và bảo mật khó tính. Hãy phân tích kỹ lưỡng bản thảo trên: tìm ra các lỗ hổng bảo mật, lỗi logic, các ca kiểm thử biên chưa được xử lý, vấn đề về hiệu năng và đề xuất cách tối ưu cụ thể. Hãy phản biện một cách mang tính xây dựng nhưng cực kỳ sắc sảo.",
+    "swarmConsolidatorInstructions": "Hãy tiến hành tổng hợp toàn bộ phiên thảo luận. Khắc phục tất cả những lỗi/vấn đề mà đặc vụ Reviewer đã chỉ ra để hoàn thiện bản thảo từ Coder thành một giải pháp tối ưu, hoàn mỹ nhất có thể. Hãy trình bày cấu trúc rõ ràng:\n1. **Tổng hợp & Cải tiến**: Tóm tắt các điểm lỗi đã được phát hiện và cách nhóm đặc vụ đã thống nhất sửa đổi.\n2. **Giải pháp Tối ưu Cuối cùng**: Cung cấp mã nguồn hoặc tài liệu giải pháp hoàn chỉnh đã được tinh chỉnh triệt để.\n3. **Điểm sáng Kỹ thuật**: Giải thích tại sao giải pháp cuối cùng này tối ưu vượt trội hơn bản phác thảo đầu tiên."
   },
   "en": {
     "thinkingProcess": "🧠 Thinking Process",
@@ -51,11 +56,13 @@
     "promptNewTitle": "Enter new title:",
     "swarmActivated": "Agent Swarm mode has been activated!",
     "swarmUsage": "ℹ️ **Agent Swarm mode has been activated!**\n\nPlease use syntax:\n`/swarm <request to analyze and program>`\n\n*Example:* `/swarm Write optimal Dijkstra algorithm in TypeScript with unit tests and details.`\n\n",
+    "agentUsage": "ℹ️ **Independent Agent Mode (/agent)**\n\nSyntax:\n`/agent <agentname> <request>`\n\n*Example:* `/agent coder Write a binary search function in Python`",
     "swarmStatusStarting": "🤖 **[Agent Swarm] Starting Multi-Agent Swarm...**\n\n💬 *Request:* \"{0}\"\n\n👨‍💻 **Step 1: {1}** is drafting the technical solution...\n\n",
     "swarmStatusReviewerStep": "\n\n🔍 **Step 2: {0}** is checking security, performance, and reviewing...\n\n",
     "swarmStatusConsolidatorStep": "\n\n👑 **Step 3: Alex (Consolidator)** is consolidating improvements and completing the code...\n\n",
     "swarmStatusDoneThoughts": "🤖 **[Agent Swarm] Agent Swarm discussion finished...**\n\n💬 *Request:* \"{0}\"\n\n👨‍💻 **Step 1: {1} (Preliminary draft):**\n\n{2}\n\n🔍 **Step 2: {3} (Rigorous Review & Critique):**\n\n{4}",
     "swarmError": "⚠️ **[Swarm Error]** Problem occurred during agent discussion: {0}",
+    "agentError": "⚠️ **[Agent Error]** {0}",
     "safeguardLoopDetected": "⚠️ **System Safeguard:** Infinite loop prevented. Tool `{0}` returned consecutive errors with identical arguments.",
     "newSessionStarted": "Started a new conversation. Ask me anything!",
     "newChatTitle": "New conversation",
@@ -69,6 +76,9 @@
     "moveOption": "📁 Move",
     "rootOption": "Root",
     "swarmCoderRole": "Software Development Specialist",
-    "swarmReviewerRole": "QA & Code Review Specialist"
+    "swarmReviewerRole": "QA & Code Review Specialist",
+    "swarmCoderInstructions": "Please build a detailed, optimized, readable solution with source code and explain key points in your algorithm.",
+    "swarmReviewerInstructions": "Act as a rigorous QA and security expert. Thoroughly analyze the draft above: identify security vulnerabilities, logic bugs, unhandled edge cases, performance issues, and suggest specific optimizations. Provide sharp yet constructive critique.",
+    "swarmConsolidatorInstructions": "Synthesize the entire discussion. Address all issues/bugs identified by the Reviewer to refine the Coder's draft into an optimal, polished solution. Structure your output clearly:\n1. **Summary & Improvements**: Summarize issues found and agreed-upon fixes.\n2. **Final Optimal Solution**: Provide complete, fully refined source code or documentation.\n3. **Technical Highlights**: Explain why this final solution is superior to the initial draft."
   }
 }

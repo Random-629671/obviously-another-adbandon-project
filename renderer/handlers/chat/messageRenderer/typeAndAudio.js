@@ -1,5 +1,6 @@
 import { chatState } from '../chatState.js';
-import { UIElements, markdownToHTML, addCopyButtons } from '../../uiMng.js';
+import { UIElements, markdownToHTML, addCopyButtons, addChatMessage } from '../../uiMng.js';
+import { appContext } from '../../../appContext.js';
 
 export async function updateTokenEstimate() {
     const tokens = await window.electronAPI.getActiveSessionTokenCount();
@@ -8,16 +9,27 @@ export async function updateTokenEstimate() {
 }
 
 export function typeMessage(text, isFirstSegment) {
-    const expectedSessionId = window.currentTypeSessionId; 
-    const typeSpeed = window.projectConstants.typing.speed;
-    const whitespaceDelay = window.projectConstants.typing.whitespaceDelay;
-    const multiplier = window.projectConstants.typing.speedMultiplier;
+    const expectedSessionId = appContext.getTypeSessionId();
+    const constants = appContext.getProjectConstants();
+    const typeSpeed = constants?.typing?.speed || 16;
+    const whitespaceDelay = constants?.typing?.whitespaceDelay || 5;
+    const multiplier = constants?.typing?.speedMultiplier || 1.2;
 
     return new Promise(resolve => {
         const activeMsgText = chatState.wrappingbubble?.querySelector('.message-text');
         if (!activeMsgText) {
             resolve();
             return;
+        }
+
+        if (typeof text === 'string' && text.trim().length > 0) {
+            const parentBubble = chatState.wrappingbubble?.querySelector('.chat-bubble');
+            if (parentBubble && parentBubble.style.display === 'none') {
+                parentBubble.style.display = 'block';
+            }
+            if (activeMsgText.style.display === 'none') {
+                activeMsgText.style.display = 'block';
+            }
         }
         
         if (isFirstSegment) {
@@ -38,7 +50,7 @@ export function typeMessage(text, isFirstSegment) {
         let lastRenderTime = 0;
 
         function type() {
-            if (window.currentTypeSessionId !== expectedSessionId) {
+            if (appContext.getTypeSessionId() !== expectedSessionId) {
                 resolve();
                 return;
             }
@@ -88,12 +100,41 @@ export function playAudio(audioPath) {
         const audio = new Audio(audioPath);
         chatState.currentAudio = audio;
 
-        if (window.live2dMouthSync) {
-            window.live2dMouthSync(audio);
-        }
+        appContext.syncLive2dMouth(audio);
 
         audio.onended = () => { chatState.currentAudio = null; resolve(); };
         audio.onerror = () => resolve();
         audio.play().catch(() => resolve());
     });
+}
+
+export async function processSegment(messageList) {
+    const segments = Array.isArray(messageList) ? messageList : [messageList];
+    let isFirst = true;
+
+    for (const seg of segments) {
+        const text = seg.content !== undefined ? seg.content : seg.message;
+        const tone = seg.tone || 'friendly';
+
+        appContext.triggerLive2DEmotion(tone);
+
+        if (seg.type === 'tool_call' || seg.type === 'tool_result') {
+            addChatMessage('bot', seg);
+            continue;
+        }
+
+        if (text && text !== '...') {
+            await typeMessage(text, isFirst);
+            isFirst = false;
+
+            try {
+                const audioData = await window.electronAPI.synthesizeSpeech({ message: text, tone });
+                if (audioData) {
+                    await playAudio(audioData);
+                }
+            } catch (e) {
+                console.warn("Speech synthesis skipped or errored:", e);
+            }
+        }
+    }
 }

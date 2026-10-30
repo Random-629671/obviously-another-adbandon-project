@@ -1,6 +1,7 @@
 const log = require('../../../utils/core/logger.js');
 const fileManager = require('../../../utils/core/fileMng.js');
 const promptGen = require('../../../data/prompt/promptGen.js');
+const { clearProjectKnowledgeCache } = require('../../../data/prompt/promptPart/projectKnowledge.js');
 const path = require('path');
 const fs = require('fs-extra');
 const projectConstantsHandler = require('../../../utils/config/projectConstantsHandler.js');
@@ -143,7 +144,7 @@ async function summarizeAndAnalyze() {
             indexData.projectKnowledge = {};
         }
 
-        const HISTORY_SESSION_PATH = path.join(__dirname, '../../../data/history');
+        const HISTORY_SESSION_PATH = path.join(__dirname, '../../../data/historys');
         let indexChanged = false;
 
         for (const folderName of Object.keys(indexData.folders || {})) {
@@ -221,7 +222,8 @@ async function summarizeAndAnalyze() {
 
         if (indexChanged) {
             await fileManager.saveHistoryIndex(indexData);
-            log.info("Project Knowledge saved and historyIndex updated.");
+            clearProjectKnowledgeCache();
+            log.info("Project Knowledge saved, historyIndex updated, and knowledge cache cleared.");
         }
     } catch (projectErr) {
         log.alert("Failed during Folder/Project Knowledge synthesis process:", projectErr);

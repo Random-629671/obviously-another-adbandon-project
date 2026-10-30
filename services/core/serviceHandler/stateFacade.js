@@ -1,13 +1,14 @@
+const path = require('path');
 const stateManager = require('../../session/stateManager.js');
 const Session = require('../../session/session.js');
 const log = require('../../../utils/core/logger.js');
 const fileManager = require('../../../utils/core/fileMng.js');
-const path = require('path');
 const mcpHandler = require('../mcpHandler.js');
 const projectConstantsHandler = require('../../../utils/config/projectConstantsHandler.js');
 const orchestrator = require('../orchestrator.js');
 const agentManager = require('../../swarm/agentManager.js');
 const codingManager = require('../../coding/codingManager.js');
+const proactiveScheduler = require('./proactiveScheduler.js');
 
 let currentSession = null;
 let uiCallback = null;
@@ -51,11 +52,21 @@ function getActiveSessionTokenCount() {
 
 async function createNewSession() {
     log.debug("createNewSession called directly");
+    if (currentSession) {
+        try {
+            await currentSession.endSession();
+        } catch (err) {
+            log.warn("[stateFacade] Error ending previous session:", err);
+        }
+    }
+
     currentSession = new Session();
     await currentSession.isInited;
     const filename = path.basename(fileManager.currentSessionHistoryPath());
     currentSession.filename = filename;
     log.debug(`createNewSession physically built: ${filename}`);
+
+    proactiveScheduler.resetProactiveState();
     return { filename };
 }
 
@@ -64,7 +75,6 @@ async function initializeService() {
     const state = stateManager.getState();
     const constants = projectConstantsHandler.getConstantsSync();
     
-    // Tự động khởi tạo Git cấu trúc nhánh nếu đang ở trong chế độ Coding Mode
     codingManager.initWorkspaceGit().catch(err => {
         log.warn("[stateFacade] Failed to initialize Git in workspace during startup:", err);
     });
@@ -98,23 +108,34 @@ async function initializeService() {
         await mcpInitPromise;
         const mcpTools = mcpHandler.getTools();
         await api.init(state.config, state, mcpTools);
+
+        proactiveScheduler.scheduleProactiveSignal();
     } catch (error) {
         log.alert("Failed to dynamically initialize api provider with MCP", error);
         throw error;
     }
 }
 
-function setActiveSession(sessionId, sessionData, filename = null) {
+async function setActiveSession(sessionId, sessionData, filename = null) {
     log.debug(`setActiveSession configured for id: ${sessionId}, filename: ${filename}`);
+    if (currentSession) {
+        try {
+            await currentSession.endSession();
+        } catch (err) {
+            log.warn("[stateFacade] Error ending previous active session:", err);
+        }
+    }
+
     currentSession = new Session(sessionId, filename);
     if (sessionData && sessionData.turns) {
         currentSession.turns = sessionData.turns;
     }
 
-    // Tự động kích hoạt kiểm tra/khởi tạo Git khi người dùng chuyển đổi phiên làm việc
     codingManager.initWorkspaceGit().catch(err => {
         log.warn("[stateFacade] Failed to initialize Git in workspace on session activation:", err);
     });
+
+    proactiveScheduler.resetProactiveState();
 }
 
 module.exports = {

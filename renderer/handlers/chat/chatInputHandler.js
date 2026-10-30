@@ -1,14 +1,20 @@
+import { appContext } from '../../appContext.js';
 import { chatState, setStreamingState } from './chatState.js';
 import { UIElements, addChatMessage } from '../uiMng.js';
 import { updateAttachmentPreview } from './attachmentManager.js';
 import { updateTokenEstimate } from './messageRenderer.js';
 
-export async function handleSend() {
+export async function handleSend(source = 'chat') {
     if (chatState.isStreaming) {
-        return; // Chặn gửi tin nhắn khi đang streaming
+        return;
     }
 
-    const message = UIElements.chatInput.value.trim();
+    const isCodingSource = source === 'coding';
+    const codingInput = document.getElementById('coding-chat-input');
+    const mainInput = UIElements.chatInput;
+
+    const activeInputEl = isCodingSource ? (codingInput || mainInput) : mainInput;
+    const message = activeInputEl ? activeInputEl.value.trim() : '';
     
     if (message || chatState.attachedFiles.length > 0) {
         setStreamingState(true);
@@ -17,11 +23,11 @@ export async function handleSend() {
         chatState.activeSwarmBoxes = {};
 
         try {
-            // Khởi tạo phiên trò chuyện trên đĩa cứng lười (On-demand Lazy Session Creation)
-            if (!window.currentActiveFilename) {
+            if (!appContext.getActiveFilename()) {
                 const res = await window.electronAPI.newChatSession();
                 if (res && res.filename) {
-                    window.currentActiveFilename = res.filename;
+                    appContext.setActiveFilename(res.filename);
+                    if (!isCodingSource) appContext.setLastNormalFilename(res.filename);
                     const historyHandler = await import('../historyHandler.js');
                     if (historyHandler && historyHandler.initHistory) {
                         await historyHandler.initHistory();
@@ -38,20 +44,27 @@ export async function handleSend() {
                 };
             });
 
-            addChatMessage('user', message, null, "", null, attachmentsForUI);
+            // Gán turnIndex chính xác cho lượt của User
+            const userTurnIdx = appContext.getNextTurnIndex();
+            addChatMessage('user', message, null, "", userTurnIdx, attachmentsForUI);
 
             const attachmentsForPayload = chatState.attachedFiles.map(file => {
+                let filePath = file.path;
+                if (!filePath && file.rawFile && window.electronAPI && typeof window.electronAPI.getPathForFile === 'function') {
+                    filePath = window.electronAPI.getPathForFile(file.rawFile);
+                }
+
                 return {
                     type: file.type,
                     name: file.name,
                     mimeType: file.mimeType,
-                    path: file.path,
+                    path: filePath,
                     data: file.data || null,
                     frames: file.frames || null
                 };
             });
 
-            let payload = {
+            const payload = {
                 message: message,
                 attachments: attachmentsForPayload
             };
@@ -61,9 +74,13 @@ export async function handleSend() {
             chatState.attachedFiles = [];
             updateAttachmentPreview();
             
-            UIElements.chatInput.value = '';
-            UIElements.chatInput.style.height = 'auto';
-            UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+            if (activeInputEl) {
+                activeInputEl.value = '';
+                activeInputEl.style.height = 'auto';
+            }
+            if (UIElements.chatWindow) {
+                UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+            }
             updateTokenEstimate();
         } catch (err) {
             console.error("Error sending message:", err);
@@ -74,32 +91,56 @@ export async function handleSend() {
 }
 
 export async function setupInputListeners() {
-    UIElements.sendButton.addEventListener('click', handleSend);
+    if (UIElements.sendButton) {
+        UIElements.sendButton.addEventListener('click', () => handleSend('chat'));
+    }
     
-    UIElements.chatInput.addEventListener('input', function() {
-        this.style.height = 'auto';
-        this.style.height = this.scrollHeight + 'px';
-    });
+    if (UIElements.chatInput) {
+        UIElements.chatInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = this.scrollHeight + 'px';
+        });
+    }
 
     const config = await window.electronAPI.getConfig();
-    const sendKeybind = config.sendKeybind || "ctrl_enter";
+    const sendKeybind = config?.sendKeybind || "ctrl_enter";
 
-    UIElements.chatInput.addEventListener('keydown', (e) => {
-        if (chatState.isStreaming) {
-            if (e.key === 'Enter') e.preventDefault();
-            return;
-        }
+    const bindKeyHandler = (inputEl, source) => {
+        if (!inputEl) return;
+        inputEl.addEventListener('keydown', (e) => {
+            if (chatState.isStreaming) {
+                if (e.key === 'Enter') e.preventDefault();
+                return;
+            }
 
-        if (sendKeybind === "ctrl_enter") {
-            if (e.key === 'Enter' && e.ctrlKey) {
-                e.preventDefault();
-                handleSend();
+            if (sendKeybind === "ctrl_enter") {
+                if (e.key === 'Enter' && e.ctrlKey) {
+                    e.preventDefault();
+                    handleSend(source);
+                }
+            } else {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend(source);
+                }
             }
-        } else {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-            }
-        }
-    });
+        });
+    };
+
+    bindKeyHandler(UIElements.chatInput, 'chat');
+
+    const codingSendBtn = document.getElementById('coding-send-button');
+    const codingInput = document.getElementById('coding-chat-input');
+
+    if (codingSendBtn) {
+        codingSendBtn.addEventListener('click', () => handleSend('coding'));
+    }
+
+    if (codingInput) {
+        codingInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = this.scrollHeight + 'px';
+        });
+        bindKeyHandler(codingInput, 'coding');
+    }
 }

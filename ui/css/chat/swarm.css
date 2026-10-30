@@ -1,0 +1,80 @@
+.swarm-container {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 85%;
+    align-self: flex-start;
+    background: rgba(114, 137, 218, 0.05);
+    border: 1px solid rgba(114, 137, 218, 0.25);
+    border-left: 4px solid #7289da;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    margin-right: 16px;
+    border-radius: 6px;
+    font-size: 13px;
+    line-height: 1.5;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    position: relative;
+}
+
+.swarm-container .message-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed rgba(114, 137, 218, 0.2);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease-in-out;
+}
+
+.swarm-container:hover .message-meta-row {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.swarm-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: bold;
+    font-size: 11.5px;
+    color: #7289da;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(114, 137, 218, 0.15);
+}
+
+.swarm-status {
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-weight: 600;
+}
+.swarm-status.loading {
+    background: rgba(240, 178, 50, 0.15);
+    color: #f0b232;
+}
+.swarm-status.completed {
+    background: rgba(46, 204, 113, 0.15);
+    color: #2ecc71;
+}
+
+.swarm-body {
+    color: var(--text-normal);
+}
+.swarm-body p {
+    margin: 6px 0;
+}
+.swarm-body pre {
+    background: rgba(0, 0, 0, 0.3) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 8px 10px;
+    border-radius: 6px;
+    max-height: 280px;
+    overflow-y: auto;
+}

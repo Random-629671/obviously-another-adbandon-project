@@ -5,11 +5,13 @@ import threading
 import torch
 import wave
 import tempfile
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header, Depends
 from pydantic import BaseModel
 import uvicorn
 
 app = FastAPI(title="Companion Bot Speech Daemon")
+
+AUTH_TOKEN = os.environ.get("INTERNAL_AUTH_TOKEN", "")
 
 stt_lock = threading.RLock()
 stt_model_instance = None
@@ -18,6 +20,17 @@ stt_model_path_cached = None
 tts_lock = threading.RLock()
 tts_model_instance = None
 tts_model_path_cached = None
+
+def verify_token(authorization: str = Header(None), x_auth_token: str = Header(None)):
+    if not AUTH_TOKEN:
+        return True
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+        if token == AUTH_TOKEN:
+            return True
+    if x_auth_token == AUTH_TOKEN:
+        return True
+    raise HTTPException(status_code=401, detail="Unauthorized: Invalid or missing token")
 
 class TranscribeRequest(BaseModel):
     file_path: str
@@ -37,7 +50,6 @@ def load_stt_model(model_dir: str):
             if not os.path.exists(model_dir):
                 raise FileNotFoundError(f"STT model directory not found: {model_dir}")
             
-            # Lazy import khi thực sự nạp mô hình để Speech Server khởi tạo ngay lập tức
             from faster_whisper import WhisperModel
 
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -54,7 +66,6 @@ def load_tts_model(model_path: str):
             if not os.path.exists(model_path):
                 raise FileNotFoundError(f"TTS model file not found: {model_path}")
             
-            # Lazy import khi thực sự cần tổng hợp tệp phát âm giọng nói
             from piper import PiperVoice
 
             use_cuda = torch.cuda.is_available()
@@ -71,7 +82,7 @@ def health():
         "tts_loaded": tts_model_instance is not None
     }
 
-@app.post("/transcribe")
+@app.post("/transcribe", dependencies=[Depends(verify_token)])
 def transcribe(req: TranscribeRequest):
     if not os.path.exists(req.file_path):
         raise HTTPException(status_code=400, detail=f"Audio file not found: {req.file_path}")
@@ -86,20 +97,29 @@ def transcribe(req: TranscribeRequest):
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/synthesize")
+@app.post("/synthesize", dependencies=[Depends(verify_token)])
 def synthesize(req: SynthesizeRequest):
     if not req.text or not req.text.strip():
         raise HTTPException(status_code=400, detail="Text to synthesize cannot be empty.")
     try:
-        # Bảo vệ chống Path Traversal bằng cách chuẩn hóa kiểm tra đường dẫn output_path
+        # Bảo vệ chống Path Traversal: Cho phép ghi trong thư mục tạm hệ thống hoặc thư mục data/ của dự án
         temp_dir = os.path.realpath(tempfile.gettempdir())
         resolved_output = os.path.realpath(req.output_path)
-        temp_dir_prefix = temp_dir if temp_dir.endswith(os.sep) else temp_dir + os.sep
+        project_root = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        project_data_dir = os.path.realpath(os.path.join(project_root, "data"))
 
-        if not resolved_output.startswith(temp_dir_prefix):
+        temp_dir_prefix = temp_dir if temp_dir.endswith(os.sep) else temp_dir + os.sep
+        data_dir_prefix = project_data_dir if project_data_dir.endswith(os.sep) else project_data_dir + os.sep
+
+        is_safe = (resolved_output.startswith(temp_dir_prefix) or 
+                   resolved_output.startswith(data_dir_prefix) or 
+                   resolved_output == temp_dir or 
+                   resolved_output == project_data_dir)
+
+        if not is_safe:
             raise HTTPException(
                 status_code=403,
-                detail="Access denied: Output path must be within the secure temporary directory."
+                detail="Access denied: Output path must be within the system temporary directory or project data directory."
             )
 
         os.makedirs(os.path.dirname(resolved_output), exist_ok=True)
@@ -122,9 +142,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5002)
+    parser.add_argument("--auth_token", default="")
     parser.add_argument("--preload_stt", default="")
     parser.add_argument("--preload_tts", default="")
     args = parser.parse_args()
+
+    if args.auth_token:
+        AUTH_TOKEN = args.auth_token
 
     if args.preload_stt and os.path.exists(args.preload_stt):
         try:

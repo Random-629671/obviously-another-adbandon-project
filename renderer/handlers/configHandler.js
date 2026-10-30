@@ -1,3 +1,6 @@
+import { renderJsonForm } from './ui/jsonFormRenderer.js';
+import { setNestedValue } from './ui/objectPath.js';
+
 let isInitialized = false;
 let currentSection = 'config';
 let activePersonaPath = '';
@@ -7,54 +10,6 @@ const sectionFiles = {
     constants: 'projectConstants.json',
     notebook: 'notebook.json'
 };
-
-function renderRecursiveConfigFields(obj, container, path = []) {
-    Object.keys(obj).forEach(key => {
-        const val = obj[key];
-        const currentPath = path.concat(key);
-
-        if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
-            const parentLabel = document.createElement('span');
-            parentLabel.className = 'nested-label';
-            parentLabel.textContent = key.replace(/_/g, ' ');
-            container.appendChild(parentLabel);
-
-            const nestedDiv = document.createElement('div');
-            nestedDiv.className = 'nested-container';
-            
-            container.appendChild(nestedDiv);
-            renderRecursiveConfigFields(val, nestedDiv, currentPath);
-        } else {
-            const fieldContainer = document.createElement('div');
-            fieldContainer.className = 'config-field';
-
-            const keyLabel = document.createElement('label');
-            keyLabel.className = 'config-key';
-            keyLabel.textContent = key.replace(/_/g, ' ');
-
-            let input;
-            if (Array.isArray(val)) {
-                input = document.createElement('textarea');
-                input.value = JSON.stringify(val, null, 2);
-                input.rows = 3;
-            } else if (typeof val === 'boolean') {
-                input = document.createElement('input');
-                input.type = 'checkbox';
-                input.checked = val;
-            } else {
-                input = document.createElement('input');
-                input.type = 'text';
-                input.value = val !== undefined ? val : '';
-            }
-            input.className = 'config-value-input';
-            input.dataset.keyPath = JSON.stringify(currentPath);
-
-            fieldContainer.appendChild(keyLabel);
-            fieldContainer.appendChild(input);
-            container.appendChild(fieldContainer);
-        }
-    });
-}
 
 async function loadActiveSection() {
     const container = document.getElementById('config-view');
@@ -74,19 +29,17 @@ async function loadActiveSection() {
             return;
         }
 
-        renderRecursiveConfigFields(data, container);
+        renderJsonForm(data, container);
     }
 }
 
 async function renderPersonaManager(container) {
     container.innerHTML = '';
 
-    // 1. Lấy danh sách các tệp Persona khả dụng và trạng thái active hiện tại
     const personas = await window.electronAPI.getAvailablePersonas();
     const sysConfig = await window.electronAPI.getConfigFile('config.json');
     const currentPersonaPath = sysConfig?.activePersona || 'data/prompt/persona.json';
 
-    // Tạo khối lựa chọn Persona
     const selectorContainer = document.createElement('div');
     selectorContainer.className = 'persona-selector-container';
 
@@ -101,14 +54,12 @@ async function renderPersonaManager(container) {
     const select = document.createElement('select');
     select.id = 'persona-file-select';
 
-    // Thêm tuỳ chọn "Không có Persona"
     const optNone = document.createElement('option');
     optNone.value = 'none';
     optNone.textContent = '🚫 No Persona (Support/Generic Mode)';
     if (currentPersonaPath === 'none') optNone.selected = true;
     select.appendChild(optNone);
 
-    // Điền các file persona quét được
     personas.forEach(p => {
         const opt = document.createElement('option');
         opt.value = p.path;
@@ -121,7 +72,6 @@ async function renderPersonaManager(container) {
     selectorContainer.appendChild(row);
     container.appendChild(selectorContainer);
 
-    // Vùng hiển thị cấu trúc nội dung của Persona được chọn
     const personaEditArea = document.createElement('div');
     personaEditArea.id = 'persona-editor-fields';
     container.appendChild(personaEditArea);
@@ -149,7 +99,7 @@ async function renderPersonaFields(personaPath, container) {
         return;
     }
 
-    renderRecursiveConfigFields(data, container, [personaPath]);
+    renderJsonForm(data, container, { path: [personaPath] });
 }
 
 async function saveChanges() {
@@ -160,50 +110,38 @@ async function saveChanges() {
         const selectEl = document.getElementById('persona-file-select');
         const selectedPersonaPath = selectEl ? selectEl.value : 'none';
 
-        // 1. Lưu đường dẫn active mới vào config.json
-        const sysConfig = await window.electronAPI.getConfigFile('config.json');
+        const sysConfig = (await window.electronAPI.getConfigFile('config.json')) || {};
         sysConfig.activePersona = selectedPersonaPath;
         await window.electronAPI.saveConfigFile({ filename: 'config.json', data: sysConfig });
 
-        // 2. Chỉnh sửa chi tiết thuộc tính của Persona file nếu không phải 'none'
         if (selectedPersonaPath !== 'none') {
             const inputs = document.querySelectorAll('#persona-editor-fields .config-value-input');
-            const personaData = {};
+            const freshPersonaData = (await window.electronAPI.getConfigFile(selectedPersonaPath)) || {};
 
             inputs.forEach(input => {
                 const fullPath = JSON.parse(input.dataset.keyPath);
-                const fieldsPath = fullPath.slice(1); // Bỏ qua phần tử đầu tiên (đường dẫn tệp)
+                const fieldsPath = fullPath.slice(1);
                 let value = input.value;
 
                 if (input.type === 'checkbox') {
                     value = input.checked;
+                } else if (input.type === 'number') {
+                    value = parseFloat(value) || 0;
                 } else if (input.tagName.toLowerCase() === 'textarea') {
                     try { value = JSON.parse(value); } catch (e) {}
-                } else {
-                    if (value !== "" && typeof value === 'string' && value.trim() !== "" && !isNaN(value)) {
-                        const num = Number(value);
-                        if (Number.isSafeInteger(num) || !isNaN(num)) {
-                            value = num;
-                        }
-                    }
                 }
-                setNestedValue(personaData, fieldsPath, value);
+                setNestedValue(freshPersonaData, fieldsPath, value);
             });
 
-            const res = await window.electronAPI.saveConfigFile({ filename: selectedPersonaPath, data: personaData });
-            if (res.success) {
-                saveBtn.textContent = 'Saved!';
-            } else {
-                saveBtn.textContent = 'Save Failed!';
-            }
+            const res = await window.electronAPI.saveConfigFile({ filename: selectedPersonaPath, data: freshPersonaData });
+            saveBtn.textContent = res.success ? 'Saved!' : 'Save Failed!';
         } else {
             saveBtn.textContent = 'Saved Path!';
         }
     } else {
-        // Lưu cấu hình file JSON thông thường
         const filename = sectionFiles[currentSection];
+        const freshData = (await window.electronAPI.getConfigFile(filename)) || {};
         const inputs = document.querySelectorAll('#config-view .config-value-input');
-        const data = {};
 
         inputs.forEach(input => {
             const keyPath = JSON.parse(input.dataset.keyPath);
@@ -211,44 +149,19 @@ async function saveChanges() {
 
             if (input.type === 'checkbox') {
                 value = input.checked;
+            } else if (input.type === 'number') {
+                value = parseFloat(value) || 0;
             } else if (input.tagName.toLowerCase() === 'textarea') {
                 try { value = JSON.parse(value); } catch (e) {}
-            } else {
-                if (value !== "" && typeof value === 'string' && value.trim() !== "" && !isNaN(value)) {
-                    const num = Number(value);
-                    if (Number.isSafeInteger(num) || !isNaN(num)) {
-                        value = num;
-                    }
-                }
             }
-            setNestedValue(data, keyPath, value);
+            setNestedValue(freshData, keyPath, value);
         });
 
-        const result = await window.electronAPI.saveConfigFile({ filename, data });
-        if (result.success) {
-            saveBtn.textContent = 'Saved!';
-        } else {
-            saveBtn.textContent = 'Save Failed!';
-        }
+        const result = await window.electronAPI.saveConfigFile({ filename, data: freshData });
+        saveBtn.textContent = result.success ? 'Saved!' : 'Save Failed!';
     }
 
     setTimeout(() => { saveBtn.textContent = 'Save Changes'; }, 2000);
-}
-
-function setNestedValue(obj, path, value) {
-    let current = obj;
-    for (let i = 0; i < path.length - 1; i++) {
-        const part = path[i];
-        if (part === '__proto__' || part === 'constructor' || part === 'prototype') {
-            return; 
-        }
-        if (!current[part]) current[part] = {};
-        current = current[part];
-    }
-    const lastPart = path[path.length - 1];
-    if (lastPart !== '__proto__' && lastPart !== 'constructor' && lastPart !== 'prototype') {
-        current[lastPart] = value;
-    }
 }
 
 function setupConfigSidebar() {

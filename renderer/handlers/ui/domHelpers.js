@@ -1,4 +1,5 @@
 import { setStreamingState } from '../chat/chatState.js';
+import { appContext } from '../../appContext.js';
 
 export const UIElements = {
     tabs: document.querySelectorAll('.tab-button'),
@@ -26,7 +27,7 @@ export function refreshUIElements() {
 
 export function escapeHTML(str) {
     if (!str) return '';
-    return str
+    return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
@@ -95,7 +96,8 @@ export function createMetaRow(index, timestamp, sender, textToEdit = "", textNod
         const currentIdx = targetWrapper && targetWrapper.dataset.index !== undefined 
             ? parseInt(targetWrapper.dataset.index, 10) 
             : index;
-        if (window.chatActions?.rerun) window.chatActions.rerun(isNaN(currentIdx) ? index : currentIdx);
+        const chatActions = appContext.getChatActions();
+        if (chatActions?.rerun) chatActions.rerun(isNaN(currentIdx) ? index : currentIdx);
     };
 
     const btnDelete = document.createElement('button');
@@ -107,7 +109,8 @@ export function createMetaRow(index, timestamp, sender, textToEdit = "", textNod
         const currentIdx = targetWrapper && targetWrapper.dataset.index !== undefined 
             ? parseInt(targetWrapper.dataset.index, 10) 
             : index;
-        if (window.chatActions?.delete) window.chatActions.delete(isNaN(currentIdx) ? index : currentIdx);
+        const chatActions = appContext.getChatActions();
+        if (chatActions?.delete) chatActions.delete(isNaN(currentIdx) ? index : currentIdx);
     };
 
     const btnBranch = document.createElement('button');
@@ -119,7 +122,8 @@ export function createMetaRow(index, timestamp, sender, textToEdit = "", textNod
         const currentIdx = targetWrapper && targetWrapper.dataset.index !== undefined 
             ? parseInt(targetWrapper.dataset.index, 10) 
             : index;
-        if (window.chatActions?.branch) window.chatActions.branch(isNaN(currentIdx) ? index : currentIdx);
+        const chatActions = appContext.getChatActions();
+        if (chatActions?.branch) chatActions.branch(isNaN(currentIdx) ? index : currentIdx);
     };
 
     actionsDiv.appendChild(btnRerun);
@@ -152,10 +156,8 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
 
     if (bubble.querySelector('.edit-textarea')) return;
 
-    // Khóa trạng thái nhập liệu chính để tránh xung đột thao tác khi chỉnh sửa
     setStreamingState(true);
 
-    // Đảm bảo bong bóng chỉnh sửa luôn có chiều rộng tối thiểu hợp lý
     const editWidth = Math.max(300, bubble.offsetWidth);
     bubble.style.width = `${editWidth}px`;
 
@@ -175,7 +177,7 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
     applyBtn.onclick = async (e) => {
         e.stopPropagation();
         const newText = textarea.value.trim();
-        const filename = window.currentActiveFilename;
+        const filename = appContext.getActiveFilename();
         if (filename) {
             const res = await window.electronAPI.editTurn({ filename, index, newText });
             if (res.success) {
@@ -191,7 +193,6 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
                 bubble.style.width = '';
                 textarea.remove();
                 editActionsContainer.remove();
-                // Giải phóng trạng thái khóa ô nhập chính
                 setStreamingState(false);
             }
         }
@@ -206,7 +207,7 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
     applyRerunBtn.onclick = async (e) => {
         e.stopPropagation();
         const newText = textarea.value.trim();
-        const filename = window.currentActiveFilename;
+        const filename = appContext.getActiveFilename();
         if (filename) {
             const res = await window.electronAPI.editTurn({ filename, index, newText });
             if (res.success) {
@@ -223,9 +224,9 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
                 textarea.remove();
                 editActionsContainer.remove();
 
-                if (window.chatActions && window.chatActions.rerun) {
-                    // Rerun sẽ tự động quản lý khóa và khởi động lại luồng stream
-                    window.chatActions.rerun(index);
+                const chatActions = appContext.getChatActions();
+                if (chatActions && chatActions.rerun) {
+                    chatActions.rerun(index);
                 } else {
                     setStreamingState(false);
                 }
@@ -242,7 +243,6 @@ export function enableEditMode(messageWrapper, index, originalText, sender) {
         textarea.remove();
         editActionsContainer.remove();
         if (textNode) textNode.style.display = 'block';
-        // Giải phóng trạng thái khóa khi hủy bỏ
         setStreamingState(false);
     };
 

@@ -1,19 +1,41 @@
+import { appContext, getString } from '../../../appContext.js';
 import { UIElements, addChatMessage, addDateSeparator } from '../../uiMng.js';
 import { updateTokenEstimate } from './typeAndAudio.js';
 
-export async function loadSessionToChat(filename) {
-    window.currentActiveFilename = filename;
-    UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${window.getString('loadingSession')}</div>`;
+export async function loadSessionToChat(filename, isCodingMode = false) {
+    appContext.setActiveFilename(filename);
+    if (isCodingMode) {
+        appContext.setLastCodingFilename(filename);
+    } else {
+        appContext.setLastNormalFilename(filename);
+    }
+    
+    const targetChatWindow = isCodingMode 
+        ? document.getElementById('coding-chat-window') 
+        : (document.getElementById('chat-window') || document.querySelector('#chat .chat-window') || UIElements.chatWindow);
+
+    if (targetChatWindow) {
+        UIElements.chatWindow = targetChatWindow;
+        targetChatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${getString('loadingSession')}</div>`;
+    }
+
     const sessionData = await window.electronAPI.loadHistorySession(filename);
-    UIElements.chatWindow.innerHTML = '';
+    if (targetChatWindow) targetChatWindow.innerHTML = '';
     
     if (!sessionData || !sessionData.turns) {
-        addChatMessage('system', window.getString('emptySession'));
+        appContext.setActiveSessionTurnsCount(0);
+        addChatMessage('system', getString('emptySession'));
         return;
     }
 
+    appContext.setActiveSessionTurnsCount(sessionData.turns.length);
+
     let displayName = sessionData.title || "New Conversation";
-    document.getElementById('active-chat-title').textContent = displayName;
+    const activeChatTitle = document.getElementById('active-chat-title');
+    if (activeChatTitle) activeChatTitle.textContent = displayName;
+
+    const codingActiveTitle = document.getElementById('coding-active-title');
+    if (codingActiveTitle) codingActiveTitle.textContent = displayName;
 
     document.querySelectorAll('.sidebar-history-item').forEach(el => el.classList.remove('active'));
     const matchingItem = document.querySelector(`.sidebar-history-item[data-filename="${filename}"]`);
@@ -45,7 +67,24 @@ export async function loadSessionToChat(filename) {
 
         const sender = (turn.role === 'model' || turn.role === 'system') ? 'bot' : 'user';
         const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
-        
+        const turnCallId = turn.toolResult?.id || turn.toolCalls?.[0]?.id || null;
+
+        const isToolTurn = !!(turn.toolResult || (turn.toolCalls && turn.toolCalls.length > 0));
+
+        const hasErrorText = !isToolTurn && typeof textToDisplay === 'string' && (
+            textToDisplay.startsWith('[ERROR]') ||
+            textToDisplay.startsWith('[Swarm Error]') ||
+            textToDisplay.startsWith('[Agent Error]') ||
+            textToDisplay.startsWith('⚠️ **[Agent Error]**') ||
+            textToDisplay.startsWith('⚠️ **[Swarm Error]**')
+        );
+
+        const isError = !isToolTurn && !!(turn.isError || turn.metadata?.isError || hasErrorText);
+
+        const turnMetadata = turn.metadata 
+            ? { ...turn.metadata, isError } 
+            : (isError ? { isError: true } : null);
+
         addChatMessage(
             sender, 
             textToDisplay, 
@@ -53,17 +92,21 @@ export async function loadSessionToChat(filename) {
             thoughtsBuffer.trim(), 
             index, 
             turnAttachments,
-            null, 
+            turnCallId, 
             turn.toolCalls,
             turn.toolResult,
-            turn.metadata
+            turnMetadata
         );
         thoughtsBuffer = "";
     });
 
-    UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
+    if (targetChatWindow) targetChatWindow.scrollTop = targetChatWindow.scrollHeight;
     updateTokenEstimate();
     
-    const chatTabButton = document.querySelector('[data-tab="chat"]');
-    if (chatTabButton) chatTabButton.click();
+    if (!isCodingMode && !sessionData.isCodingSession) {
+        const chatTabButton = document.querySelector('[data-tab="chat"]');
+        if (chatTabButton && !chatTabButton.classList.contains('active')) {
+            chatTabButton.click();
+        }
+    }
 }

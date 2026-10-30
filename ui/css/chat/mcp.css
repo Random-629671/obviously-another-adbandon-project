@@ -1,0 +1,92 @@
+.mcp-container {
+    width: 85%;
+    background: rgba(230, 126, 34, 0.05);
+    border-left: 3px solid #e67e22;
+    padding: 8px 12px;
+    margin-bottom: 6px;
+    border-radius: 0 8px 8px 0;
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+    line-height: 1.4;
+    box-sizing: border-box;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+.mcp-container.result {
+    background: rgba(46, 204, 113, 0.05);
+    border-left: 3px solid #2ecc71;
+}
+.mcp-header {
+    font-weight: bold;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.mcp-content {
+    color: var(--text-normal);
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+.mcp-content pre {
+    background: rgba(0, 0, 0, 0.3) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    margin: 4px 0 0 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    max-height: 250px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+.mcp-content code {
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+}
+
+.mcp-result-preview {
+    margin-top: 8px;
+    background: rgba(46, 204, 113, 0.05);
+    border: 1px dashed rgba(46, 204, 113, 0.3);
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 12px;
+    font-family: var(--font-mono);
+    box-sizing: border-box;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+.mcp-preview-header {
+    font-weight: bold;
+    color: #2ecc71;
+    margin-bottom: 4px;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.mcp-preview-body {
+    color: var(--text-normal);
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+.mcp-preview-body pre {
+    background: rgba(0, 0, 0, 0.3) !important;
+    margin: 4px 0 0 0 !important;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    max-height: 250px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+.mcp-preview-body code {
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+}

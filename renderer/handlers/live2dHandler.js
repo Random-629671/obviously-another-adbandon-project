@@ -1,6 +1,8 @@
+import { appContext } from '../appContext.js';
+
 let app = null;
 let currentLive2DModel = null;
-window.live2dMouthValue = 0;
+let live2dMouthValue = 0;
 
 // Tập hợp theo dõi để ngăn lỗi liên kết nhiều lần của Web Audio API (InvalidStateError)
 const connectedAudioElements = new WeakSet();
@@ -21,11 +23,9 @@ export async function initLive2D() {
             return;
         }
         console.warn(`[Live2D] PIXI hoặc pixi-live2d-display chưa sẵn sàng (Lần thử ${initAttempts}/${MAX_INIT_ATTEMPTS}). Đang thử lại sau...`);
-        const delay = window.projectConstants?.live2d?.initDelayMs;
-        if (delay === undefined) {
-            console.debug("[live2dHandler.js] Centralized initDelayMs constant is missing.");
-        }
-        setTimeout(initLive2D, delay || 1000);
+        const constants = appContext.getProjectConstants();
+        const delay = constants?.live2d?.initDelayMs || 1000;
+        setTimeout(initLive2D, delay);
         return;
     }
 
@@ -39,19 +39,16 @@ export async function initLive2D() {
             resizeTo: container
         });
 
-        const localModelUrl = window.projectConstants?.live2d?.localModelUrl;
-        const fallbackCdnUrl = window.projectConstants?.live2d?.fallbackCdnUrl;
-
-        if (!localModelUrl || !fallbackCdnUrl) {
-            console.debug("[live2dHandler.js] Centralized model URLs are missing.");
-        }
+        const constants = appContext.getProjectConstants();
+        const localModelUrl = constants?.live2d?.localModelUrl || '../data/live2d/model.json';
+        const fallbackCdnUrl = constants?.live2d?.fallbackCdnUrl || '';
 
         try {
-            currentLive2DModel = await Live2DModel.from(localModelUrl || '../data/live2d/model.json', { autoInteract: true });
+            currentLive2DModel = await Live2DModel.from(localModelUrl, { autoInteract: true });
             console.log("[Live2D] Đã nạp thành công mô hình cục bộ.");
         } catch (localError) {
             console.warn("[Live2D] Không tìm thấy mô hình cục bộ. Đang chuyển sang nạp từ CDN...");
-            currentLive2DModel = await Live2DModel.from(fallbackCdnUrl || '', { autoInteract: true });
+            currentLive2DModel = await Live2DModel.from(fallbackCdnUrl, { autoInteract: true });
         }
 
         app.stage.addChild(currentLive2DModel);
@@ -62,7 +59,7 @@ export async function initLive2D() {
 
         currentLive2DModel.on('update', () => {
             if (currentLive2DModel.internalModel && currentLive2DModel.internalModel.coreModel) {
-                const mouthVal = window.live2dMouthValue || 0;
+                const mouthVal = live2dMouthValue || 0;
                 if (currentLive2DModel.internalModel.coreModel.setParameterValueById) {
                     currentLive2DModel.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', mouthVal);
                 } else if (currentLive2DModel.internalModel.coreModel.setParamFloat) {
@@ -71,7 +68,10 @@ export async function initLive2D() {
             }
         });
 
-        window.live2dMouthSync = registerAudioForLipSync;
+        appContext.registerLive2dHooks({
+            mouthSync: registerAudioForLipSync,
+            triggerEmotion: triggerLive2DEmotion
+        });
 
         const toggleBtn = document.getElementById('live2d-toggle-btn');
         if (toggleBtn) {
@@ -80,11 +80,8 @@ export async function initLive2D() {
                 const isCollapsed = container.classList.toggle('collapsed');
                 toggleBtn.textContent = isCollapsed ? '➕' : '➖';
                 if (!isCollapsed) {
-                    const delay = window.projectConstants?.live2d?.transitionDelayMs;
-                    if (delay === undefined) {
-                        console.debug("[live2dHandler.js] Centralized transitionDelayMs constant is missing.");
-                    }
-                    setTimeout(adjustModelScaleAndPosition, delay || 310);
+                    const delay = appContext.getProjectConstants()?.live2d?.transitionDelayMs || 310;
+                    setTimeout(adjustModelScaleAndPosition, delay);
                 }
             });
         }
@@ -117,11 +114,8 @@ function adjustModelScaleAndPosition() {
     const scaleX = width / currentLive2DModel.width;
     const scaleY = height / currentLive2DModel.height;
     
-    const multiplier = window.projectConstants?.live2d?.scaleMultiplier;
-    if (multiplier === undefined) {
-        console.debug("[live2dHandler.js] Centralized scaleMultiplier constant is missing.");
-    }
-    const scale = Math.min(scaleX, scaleY) * (multiplier || 0.85); 
+    const multiplier = appContext.getProjectConstants()?.live2d?.scaleMultiplier || 0.85;
+    const scale = Math.min(scaleX, scaleY) * multiplier;
 
     currentLive2DModel.scale.set(scale);
 
@@ -138,7 +132,7 @@ function setupDraggableWidget(container) {
 
     dragHandle.addEventListener('mousedown', (e) => {
         if (e.target.tagName === 'BUTTON') return; 
-        e.preventDefault(); // [FIX] Ngăn native drag/selection can thiệp phá hỏng sự kiện mousemove
+        e.preventDefault();
         isDragging = true;
         startX = e.clientX;
         startY = e.clientY;
@@ -190,14 +184,12 @@ export function registerAudioForLipSync(audioElement) {
             audioContext.resume();
         }
 
-        // Kiểm tra phòng thủ: Tránh lỗi liên kết nhiều lần trên cùng một phần tử Audio (Web Audio API limitation)
         if (!connectedAudioElements.has(audioElement)) {
             const source = audioContext.createMediaElementSource(audioElement);
             source.connect(analyser);
             analyser.connect(audioContext.destination);
             connectedAudioElements.add(audioElement);
 
-            // Xử lý ngắt kết nối an toàn để giải phóng rác tham chiếu mạnh trong Web Audio API graph
             const cleanupConnection = () => {
                 try {
                     source.disconnect();
@@ -207,12 +199,12 @@ export function registerAudioForLipSync(audioElement) {
             };
 
             audioElement.addEventListener('ended', () => {
-                window.live2dMouthValue = 0;
+                live2dMouthValue = 0;
                 cleanupConnection();
             });
 
             audioElement.addEventListener('pause', () => {
-                window.live2dMouthValue = 0;
+                live2dMouthValue = 0;
                 cleanupConnection();
             });
 
@@ -236,15 +228,12 @@ export function registerAudioForLipSync(audioElement) {
                 }
                 const average = total / dataArray.length;
                 
-                const divider = window.projectConstants?.live2d?.amplitudeDivider;
-                if (divider === undefined) {
-                    console.debug("[live2dHandler.js] Centralized amplitudeDivider constant is missing.");
-                }
-                window.live2dMouthValue = Math.min(1.0, (average / (divider || 65.0)));
+                const divider = appContext.getProjectConstants()?.live2d?.amplitudeDivider || 65.0;
+                live2dMouthValue = Math.min(1.0, (average / divider));
                 
                 requestAnimationFrame(updateLips);
             } else {
-                window.live2dMouthValue = 0;
+                live2dMouthValue = 0;
             }
         }
 
@@ -260,8 +249,9 @@ export function registerAudioForLipSync(audioElement) {
 export function triggerLive2DEmotion(tone) {
     if (!currentLive2DModel) return;
 
-    const expressionMap = window.projectConstants?.live2d?.expressionMap;
-    const motionMap = window.projectConstants?.live2d?.motionMap;
+    const constants = appContext.getProjectConstants();
+    const expressionMap = constants?.live2d?.expressionMap;
+    const motionMap = constants?.live2d?.motionMap;
 
     if (!expressionMap || !motionMap) {
         console.debug("[live2dHandler.js] Centralized emotion/motion mappings are missing.");
@@ -272,7 +262,7 @@ export function triggerLive2DEmotion(tone) {
     if (currentLive2DModel.expressionManager) {
         currentLive2DModel.expressionManager.setExpression(expName)
             .catch(() => {
-                const fallbackIndices = window.projectConstants?.live2d?.expressionFallbackMap;
+                const fallbackIndices = constants?.live2d?.expressionFallbackMap;
                 if (fallbackIndices && fallbackIndices[tone] !== undefined) {
                     currentLive2DModel.expression(fallbackIndices[tone]);
                 }
@@ -284,5 +274,3 @@ export function triggerLive2DEmotion(tone) {
         currentLive2DModel.motion(motionGroup);
     }
 }
-
-window.triggerLive2DEmotion = triggerLive2DEmotion;
