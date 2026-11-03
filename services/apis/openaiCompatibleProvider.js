@@ -8,6 +8,11 @@ const { neuroResponseSchema, dailySummaryFallback, overallSummaryFallback } = re
 const { cleanAndParseJSON } = require('./shared/jsonRepair.js');
 const { parseSSE } = require('./shared/sseParser.js');
 const { combineSequentialTurnsForOpenAI } = require('./shared/openaiTurnFormatter.js');
+const { 
+    createProviderTurnResult, 
+    createTokenUsage, 
+    createNormalizedToolCall 
+} = require('../../utils/core/contracts');
 
 class OpenAICompatibleProvider extends BaseProvider {
     constructor(providerName = "OpenAICompatible") {
@@ -120,49 +125,95 @@ class OpenAICompatibleProvider extends BaseProvider {
                 const toolCalls = streamResult.toolCalls;
 
                 if (toolCalls && toolCalls.length > 0) {
-                    const functionCalls = toolCalls.map(tc => {
+                    const normalizedToolCalls = toolCalls.map((tc, idx) => {
                         let argsObj = {};
                         try {
-                            argsObj = JSON.parse(tc.function.arguments || "{}");
-                        } catch (e) {}
-                        return { name: tc.function.name, args: argsObj, id: tc.id }; 
+                            argsObj = typeof tc.function.arguments === 'string' ? JSON.parse(tc.function.arguments || "{}") : (tc.function.arguments || {});
+                        } catch (e) {
+                            argsObj = {};
+                        }
+                        return createNormalizedToolCall({
+                            id: tc.id || `call_${this.providerName}_${Date.now()}_${idx}`,
+                            name: tc.function.name,
+                            arguments: argsObj
+                        });
                     });
 
-                    return {
-                        overallTone: "neutral",
-                        segments: [{ tone: "neutral", message: "..." }],
-                        functionCalls: functionCalls,
-                        raw: rawChunks
-                    };
+                    const turnResult = createProviderTurnResult({
+                        text: streamResult.text || "",
+                        thoughts: streamResult.thoughts || "",
+                        tone: "neutral",
+                        toolCalls: normalizedToolCalls,
+                        rawResponse: rawChunks,
+                        usage: createTokenUsage({}),
+                        finishReason: 'tool_calls'
+                    });
+
+                    turnResult.functionCalls = turnResult.toolCalls.map(tc => ({ name: tc.name, args: tc.arguments, id: tc.id }));
+                    turnResult.segments = [{ tone: "neutral", message: "..." }];
+                    turnResult.overallTone = "neutral";
+                    turnResult.raw = rawChunks;
+                    return turnResult;
                 }
-                return { raw: rawChunks };
+
+                const turnResult = createProviderTurnResult({
+                    text: streamResult.text || "",
+                    thoughts: streamResult.thoughts || "",
+                    tone: "neutral",
+                    toolCalls: [],
+                    rawResponse: rawChunks,
+                    usage: createTokenUsage({}),
+                    finishReason: 'stop'
+                });
+                turnResult.raw = rawChunks;
+                return turnResult;
             }
 
             const data = await res.json();
             const choice = data.choices?.[0]?.message;
             if (!choice) throw new Error("Choice empty from provider response.");
 
+            const usage = createTokenUsage({
+                promptTokens: data.usage?.prompt_tokens || 0,
+                completionTokens: data.usage?.completion_tokens || 0,
+                totalTokens: data.usage?.total_tokens || 0
+            });
+
             if (choice.tool_calls && choice.tool_calls.length > 0) {
-                const functionCalls = choice.tool_calls.map(tc => {
+                const normalizedToolCalls = choice.tool_calls.map((tc, idx) => {
                     let argsObj = {};
                     try {
-                        argsObj = JSON.parse(tc.function.arguments || "{}");
-                    } catch (e) {}
-                    return { name: tc.function.name, args: argsObj, id: tc.id }; 
+                        argsObj = typeof tc.function.arguments === 'string' ? JSON.parse(tc.function.arguments || "{}") : (tc.function.arguments || {});
+                    } catch (e) {
+                        argsObj = {};
+                    }
+                    return createNormalizedToolCall({
+                        id: tc.id || `call_${this.providerName}_${Date.now()}_${idx}`,
+                        name: tc.function.name,
+                        arguments: argsObj
+                    });
                 });
 
                 const thoughts = choice.reasoning_content || choice.reasoning || "";
                 const textContent = choice.content || "";
 
-                return {
-                    overallTone: "neutral",
-                    segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls,
-                    precedingThoughts: thoughts,
-                    precedingText: textContent,
-                    usage: { total_tokens: data.usage?.total_tokens },
-                    raw: data
-                };
+                const turnResult = createProviderTurnResult({
+                    text: textContent,
+                    thoughts: thoughts,
+                    tone: "neutral",
+                    toolCalls: normalizedToolCalls,
+                    rawResponse: data,
+                    usage,
+                    finishReason: 'tool_calls'
+                });
+
+                turnResult.functionCalls = turnResult.toolCalls.map(tc => ({ name: tc.name, args: tc.arguments, id: tc.id }));
+                turnResult.segments = [{ tone: "neutral", message: "..." }];
+                turnResult.overallTone = "neutral";
+                turnResult.precedingThoughts = thoughts;
+                turnResult.precedingText = textContent;
+                turnResult.raw = data;
+                return turnResult;
             }
 
             if (chatMode === "normal") {
@@ -173,12 +224,21 @@ class OpenAICompatibleProvider extends BaseProvider {
                     segments.push({ tone: "thinking", message: reasoning, isThought: true });
                 }
                 segments.push({ tone: "neutral", message: textContent });
-                return {
-                    overallTone: "neutral",
-                    segments: segments,
-                    usage: { total_tokens: data.usage?.total_tokens },
-                    raw: data
-                };
+
+                const turnResult = createProviderTurnResult({
+                    text: textContent,
+                    thoughts: reasoning,
+                    tone: "neutral",
+                    toolCalls: [],
+                    rawResponse: data,
+                    usage,
+                    finishReason: choice.finish_reason || 'stop'
+                });
+
+                turnResult.overallTone = "neutral";
+                turnResult.segments = segments;
+                turnResult.raw = data;
+                return turnResult;
             }
 
             let reasoning = "";
@@ -188,21 +248,46 @@ class OpenAICompatibleProvider extends BaseProvider {
                 reasoning = choice.reasoning_content || choice.reasoning;
             }
 
-            const contentText = choice.content || choice.reasoning_content || choice.reasoning;
-            const parsed = cleanAndParseJSON(contentText) || { overallTone: "neutral", segments: [] };
-            if (!parsed.segments) parsed.segments = [];
+            const contentText = choice.content || choice.reasoning_content || choice.reasoning || "";
+            const parsed = cleanAndParseJSON(contentText);
             
-            if (reasoning) {
-                parsed.segments.unshift({
+            let tone = 'neutral';
+            let text = contentText;
+            let segments = [];
+
+            if (parsed && typeof parsed === 'object') {
+                tone = parsed.overallTone || 'neutral';
+                if (Array.isArray(parsed.segments)) {
+                    segments = [...parsed.segments];
+                    text = segments.filter(s => !s.isThought).map(s => s.message).join('\n');
+                }
+            } else {
+                log.warn(`[${this.providerName}] cleanAndParseJSON không thể phân tích JSON, giữ nguyên văn bản thô.`);
+                segments.push({ tone: "neutral", message: contentText });
+            }
+
+            if (reasoning && !segments.some(s => s.isThought)) {
+                segments.unshift({
                     tone: "thinking",
                     message: reasoning,
                     isThought: true
                 });
             }
 
-            parsed.usage = { total_tokens: data.usage?.total_tokens };
-            parsed.raw = data;
-            return parsed;
+            const turnResult = createProviderTurnResult({
+                text: text,
+                thoughts: reasoning,
+                tone: tone,
+                toolCalls: [],
+                rawResponse: data,
+                usage,
+                finishReason: choice.finish_reason || 'stop'
+            });
+
+            turnResult.overallTone = turnResult.tone;
+            turnResult.segments = segments;
+            turnResult.raw = data;
+            return turnResult;
         } catch (error) {
             log.alert(`Error sending message to ${this.providerName}`, error);
             throw error;

@@ -9,6 +9,11 @@ const { combineSequentialTurnsForGemini } = require('./geminiTurnMapper.js');
 const { buildGeminiConfig } = require('./geminiConfigBuilder.js');
 const { cleanAndParseJSON } = require('../shared/jsonRepair.js');
 const { dailySummaryFallback, overallSummaryFallback } = require('../shared/summarySchemas.js');
+const { 
+    createProviderTurnResult, 
+    createTokenUsage, 
+    createNormalizedToolCall 
+} = require('../../../utils/core/contracts');
 
 class GeminiProvider extends BaseProvider {
     constructor() {
@@ -97,6 +102,9 @@ class GeminiProvider extends BaseProvider {
                 });
                 const rawChunks = [];
                 const nativeCalls = [];
+                let accumulatedText = "";
+                let accumulatedThoughts = "";
+
                 for await (const chunk of responseStream) {
                     rawChunks.push(chunk);
                     if (chunk.functionCalls) {
@@ -108,28 +116,56 @@ class GeminiProvider extends BaseProvider {
                                 nativeCalls.push(part.functionCall);
                             }
                             if (part.text) {
+                                if (part.thought) {
+                                    accumulatedThoughts += part.text;
+                                } else {
+                                    accumulatedText += part.text;
+                                }
                                 onChunk(part.text, !!part.thought);
                             }
                         }
                     } else if (chunk.text) {
+                        accumulatedText += chunk.text;
                         onChunk(chunk.text, false);
                     }
                 }
 
                 if (nativeCalls.length > 0) {
-                    const functionCalls = nativeCalls.map(call => ({
+                    const toolCalls = nativeCalls.map((call, idx) => createNormalizedToolCall({
+                        id: call.id || `call_gemini_${Date.now()}_${idx}`,
                         name: call.name,
-                        args: call.args || {}
+                        arguments: call.args || {}
                     }));
-                    return {
-                        overallTone: "neutral",
-                        segments: [{ tone: "neutral", message: "..." }],
-                        functionCalls: functionCalls,
-                        raw: rawChunks
-                    };
+
+                    const turnResult = createProviderTurnResult({
+                        text: accumulatedText,
+                        thoughts: accumulatedThoughts,
+                        tone: "neutral",
+                        toolCalls,
+                        rawResponse: rawChunks,
+                        usage: createTokenUsage({}),
+                        finishReason: 'tool_calls'
+                    });
+
+                    // Bí danh tương thích ngược
+                    turnResult.functionCalls = turnResult.toolCalls.map(tc => ({ name: tc.name, args: tc.arguments, id: tc.id }));
+                    turnResult.segments = [{ tone: "neutral", message: "..." }];
+                    turnResult.overallTone = "neutral";
+                    turnResult.raw = rawChunks;
+                    return turnResult;
                 }
 
-                return { raw: rawChunks };
+                const turnResult = createProviderTurnResult({
+                    text: accumulatedText,
+                    thoughts: accumulatedThoughts,
+                    tone: "neutral",
+                    toolCalls: [],
+                    rawResponse: rawChunks,
+                    usage: createTokenUsage({}),
+                    finishReason: 'stop'
+                });
+                turnResult.raw = rawChunks;
+                return turnResult;
             }
 
             const response = await this.chatAPI.models.generateContent({
@@ -161,21 +197,36 @@ class GeminiProvider extends BaseProvider {
                 }
             }
 
+            const usage = createTokenUsage({
+                totalTokens: response.usageMetadata?.totalTokenCount || 0,
+                promptTokens: response.usageMetadata?.promptTokenCount || 0,
+                completionTokens: response.usageMetadata?.candidatesTokenCount || 0
+            });
+
             if (nativeCalls && nativeCalls.length > 0) {
-                const functionCalls = nativeCalls.map(call => ({
+                const toolCalls = nativeCalls.map((call, idx) => createNormalizedToolCall({
+                    id: call.id || `call_gemini_${Date.now()}_${idx}`,
                     name: call.name,
-                    args: call.args || {}
+                    arguments: call.args || {}
                 }));
 
-                return {
-                    overallTone: "neutral",
-                    segments: [{ tone: "neutral", message: "..." }],
-                    functionCalls: functionCalls,
-                    precedingThoughts: thoughts,
-                    precedingText: textContent,
-                    usage: { total_tokens: response.usageMetadata?.totalTokenCount },
-                    raw: response
-                };
+                const turnResult = createProviderTurnResult({
+                    text: textContent,
+                    thoughts: thoughts,
+                    tone: "neutral",
+                    toolCalls,
+                    rawResponse: response,
+                    usage,
+                    finishReason: 'tool_calls'
+                });
+
+                turnResult.functionCalls = turnResult.toolCalls.map(tc => ({ name: tc.name, args: tc.arguments, id: tc.id }));
+                turnResult.segments = [{ tone: "neutral", message: "..." }];
+                turnResult.overallTone = "neutral";
+                turnResult.precedingThoughts = thoughts;
+                turnResult.precedingText = textContent;
+                turnResult.raw = response;
+                return turnResult;
             }
 
             if (chatMode === "normal") {
@@ -184,28 +235,61 @@ class GeminiProvider extends BaseProvider {
                     segments.push({ tone: "thinking", message: thoughts, isThought: true });
                 }
                 segments.push({ tone: "neutral", message: textContent });
-                return {
-                    overallTone: "neutral",
-                    segments: segments,
-                    usage: { total_tokens: response.usageMetadata?.totalTokenCount },
-                    raw: response
-                };
+
+                const turnResult = createProviderTurnResult({
+                    text: textContent,
+                    thoughts: thoughts,
+                    tone: "neutral",
+                    toolCalls: [],
+                    rawResponse: response,
+                    usage,
+                    finishReason: 'stop'
+                });
+
+                turnResult.overallTone = "neutral";
+                turnResult.segments = segments;
+                turnResult.raw = response;
+                return turnResult;
             }
 
-            const parsed = cleanAndParseJSON(textContent || response.text) || { overallTone: "neutral", segments: [] };
-            if (!parsed.segments) parsed.segments = [];
+            const parsed = cleanAndParseJSON(textContent || response.text);
+            let tone = "neutral";
+            let text = textContent;
+            let segments = [];
+
+            if (parsed && typeof parsed === 'object') {
+                tone = parsed.overallTone || "neutral";
+                if (Array.isArray(parsed.segments)) {
+                    segments = [...parsed.segments];
+                    text = segments.filter(s => !s.isThought).map(s => s.message).join('\n');
+                }
+            } else {
+                log.warn("[Gemini] cleanAndParseJSON không thể phân tích phản hồi JSON, giữ nguyên chuỗi textContent.");
+                segments.push({ tone: "neutral", message: textContent });
+            }
             
-            if (thoughts.trim()) {
-                parsed.segments.unshift({
+            if (thoughts.trim() && !segments.some(s => s.isThought)) {
+                segments.unshift({
                     tone: "thinking",
                     message: thoughts,
                     isThought: true
                 });
             }
 
-            parsed.usage = { total_tokens: response.usageMetadata?.totalTokenCount };
-            parsed.raw = response;
-            return parsed;
+            const turnResult = createProviderTurnResult({
+                text: text,
+                thoughts: thoughts,
+                tone: tone,
+                toolCalls: [],
+                rawResponse: response,
+                usage,
+                finishReason: 'stop'
+            });
+
+            turnResult.overallTone = turnResult.tone;
+            turnResult.segments = segments;
+            turnResult.raw = response;
+            return turnResult;
         } catch (error) {
             log.alert("[Gemini] Error sending message", error);
             throw error;

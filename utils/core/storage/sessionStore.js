@@ -56,8 +56,10 @@ async function initSessionHistory(sessionId, modelParam = {}, systemInstruction 
         const activeCache = await readJsonSafely(currentPath);
         if (activeCache && activeCache.turns) {
             for (const turn of activeCache.turns) {
-                if (turn.attachments) {
+                if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
                     await loadMediaAttachments(turn.attachments);
+                } else if (!Array.isArray(turn.attachments)) {
+                    turn.attachments = [];
                 }
             }
         }
@@ -91,16 +93,24 @@ async function appendTurnToSession(sessionId, turn) {
             data = await readJsonSafely(filePath, { title: "New Conversation", modelParam: {}, systemInstruction: "", turns: [] });
             if (data.turns) {
                 for (const t of data.turns) {
-                    if (t.attachments) {
+                    if (Array.isArray(t.attachments) && t.attachments.length > 0) {
                         await loadMediaAttachments(t.attachments);
+                    } else if (!Array.isArray(t.attachments)) {
+                        t.attachments = [];
                     }
                 }
             }
         }
         
+        if (!Array.isArray(turn.attachments)) {
+            turn.attachments = [];
+        }
         turn.attachments = await saveMediaAttachments(sessionId, turn.attachments);
         
         const cleanTurn = stripAttachmentData({ turns: [turn] }).turns[0];
+        if (!Array.isArray(cleanTurn.attachments)) {
+            cleanTurn.attachments = [];
+        }
         
         data.turns.push(cleanTurn);
         activeSessionRef.setActiveSessionCache(data);
@@ -137,8 +147,10 @@ async function readHistorySession(filenameOrId) {
     const sessionData = await readJsonSafely(filePath);
     if (sessionData && sessionData.turns) {
         for (const turn of sessionData.turns) {
-            if (turn.attachments) {
+            if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
                 await loadMediaAttachments(turn.attachments);
+            } else if (!Array.isArray(turn.attachments)) {
+                turn.attachments = [];
             }
         }
     }
@@ -155,8 +167,10 @@ async function writeHistorySession(filename, data) {
         const parts = filename.replace('.json', '').split('_');
         const sessionId = parts[parts.length - 1] || 'loadedSession';
         for (const turn of data.turns) {
-            if (turn.attachments) {
+            if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
                 turn.attachments = await saveMediaAttachments(sessionId, turn.attachments);
+            } else if (!Array.isArray(turn.attachments)) {
+                turn.attachments = [];
             }
         }
     }
@@ -179,15 +193,18 @@ async function readFullHistory(today) {
             const data = await fs.readJson(file);
             if (data && data.turns) {
                 for (const turn of data.turns) {
-                    if (turn.attachments) {
+                    if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
                         await loadMediaAttachments(turn.attachments);
+                    } else if (!Array.isArray(turn.attachments)) {
+                        turn.attachments = [];
                     }
                 }
                 const turnsWithTimestamp = data.turns.map(turn => ({
                     role: turn.role,
                     text: turn.text,
-                    timestamp: turn.createTime,
-                    isThought: turn.isThought
+                    timestamp: turn.timestamp || turn.createTime,
+                    isThought: turn.isThought,
+                    attachments: Array.isArray(turn.attachments) ? turn.attachments : []
                 }));
                 fullHistory = fullHistory.concat(turnsWithTimestamp);
             }
@@ -211,8 +228,10 @@ async function readGlobalHistory() {
             const data = await fs.readJson(file);
             if (data && data.turns) {
                 for (const turn of data.turns) {
-                    if (turn.attachments) {
+                    if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
                         await loadMediaAttachments(turn.attachments);
+                    } else if (!Array.isArray(turn.attachments)) {
+                        turn.attachments = [];
                     }
                 }
                 const base = path.basename(file, '.json');
@@ -222,9 +241,10 @@ async function readGlobalHistory() {
                 const formattedTurns = data.turns.map(turn => ({
                     role: turn.role === 'model' ? 'model' : 'user',
                     text: turn.text,
-                    timestamp: turn.createTime,
+                    timestamp: turn.timestamp || turn.createTime,
                     sessionId: sessionId,
-                    isThought: turn.isThought
+                    isThought: turn.isThought,
+                    attachments: Array.isArray(turn.attachments) ? turn.attachments : []
                 }));
                 fullHistory = fullHistory.concat(formattedTurns);
             }

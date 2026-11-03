@@ -40,11 +40,11 @@ export async function handleSend(source = 'chat') {
                     type: file.type,
                     name: file.name,
                     mimeType: file.mimeType,
+                    previewUrl: file.previewUrl,
                     cloudUrl: file.previewUrl 
                 };
             });
 
-            // Gán turnIndex chính xác cho lượt của User
             const userTurnIdx = appContext.getNextTurnIndex();
             addChatMessage('user', message, null, "", userTurnIdx, attachmentsForUI);
 
@@ -54,20 +54,38 @@ export async function handleSend(source = 'chat') {
                     filePath = window.electronAPI.getPathForFile(file.rawFile);
                 }
 
-                return {
+                const attParams = {
                     type: file.type,
                     name: file.name,
-                    mimeType: file.mimeType,
-                    path: filePath,
+                    mimeType: file.mimeType || (file.type === 'image' ? 'image/jpeg' : (file.type === 'video' ? 'video/mp4' : 'text/plain')),
+                    path: filePath || null,
                     data: file.data || null,
+                    previewUrl: file.previewUrl || null,
                     frames: file.frames || null
                 };
+
+                if (window.electronAPI && window.electronAPI.contracts && typeof window.electronAPI.contracts.createAttachment === 'function') {
+                    return window.electronAPI.contracts.createAttachment(attParams);
+                }
+                return attParams;
             });
 
-            const payload = {
-                message: message,
-                attachments: attachmentsForPayload
+            const reqFactory = window.electronAPI?.contracts?.createSendMessageRequest;
+            const payload = reqFactory ? reqFactory({
+                text: message,
+                attachments: attachmentsForPayload,
+                sessionFilename: appContext.getActiveFilename(),
+                source: isCodingSource ? 'coding' : 'main'
+            }) : {
+                text: message,
+                attachments: attachmentsForPayload,
+                sessionFilename: appContext.getActiveFilename(),
+                source: isCodingSource ? 'coding' : 'main',
+                meta: {}
             };
+
+            // Gán bí danh message tương thích ngược với các dịch vụ chưa chuyển đổi
+            payload.message = payload.text;
 
             window.electronAPI.sendMessage(payload);
             
@@ -91,11 +109,13 @@ export async function handleSend(source = 'chat') {
 }
 
 export async function setupInputListeners() {
-    if (UIElements.sendButton) {
+    if (UIElements.sendButton && !UIElements.sendButton._hasSendListener) {
+        UIElements.sendButton._hasSendListener = true;
         UIElements.sendButton.addEventListener('click', () => handleSend('chat'));
     }
     
-    if (UIElements.chatInput) {
+    if (UIElements.chatInput && !UIElements.chatInput._hasInputResizeListener) {
+        UIElements.chatInput._hasInputResizeListener = true;
         UIElements.chatInput.addEventListener('input', function() {
             this.style.height = 'auto';
             this.style.height = this.scrollHeight + 'px';
@@ -127,19 +147,25 @@ export async function setupInputListeners() {
         });
     };
 
-    bindKeyHandler(UIElements.chatInput, 'chat');
+    if (UIElements.chatInput && !UIElements.chatInput._hasKeybindListener) {
+        UIElements.chatInput._hasKeybindListener = true;
+        bindKeyHandler(UIElements.chatInput, 'chat');
+    }
 
+    // Đăng ký duy nhất bộ lắng nghe Input và Send Button cho Coding Workspace tại đây
     const codingSendBtn = document.getElementById('coding-send-button');
     const codingInput = document.getElementById('coding-chat-input');
 
-    if (codingSendBtn) {
+    if (codingSendBtn && !codingSendBtn._hasCodingClickListener) {
+        codingSendBtn._hasCodingClickListener = true;
         codingSendBtn.addEventListener('click', () => handleSend('coding'));
     }
 
-    if (codingInput) {
+    if (codingInput && !codingInput._hasCodingInputListener) {
+        codingInput._hasCodingInputListener = true;
         codingInput.addEventListener('input', function() {
             this.style.height = 'auto';
-            this.style.height = this.scrollHeight + 'px';
+            this.style.height = Math.min(this.scrollHeight, 150) + 'px';
         });
         bindKeyHandler(codingInput, 'coding');
     }

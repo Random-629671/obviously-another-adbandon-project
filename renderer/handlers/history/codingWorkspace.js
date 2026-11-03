@@ -70,45 +70,7 @@ export async function openCodingSessionWorkspace(sessionFile, onUpdate) {
         });
     }
 
-    const codingChatInput = document.getElementById('coding-chat-input');
-    const codingSendBtn = document.getElementById('coding-send-button');
-
-    const handleCodingSend = async () => {
-        if (!codingChatInput) return;
-        const text = codingChatInput.value.trim();
-        if (!text) return;
-
-        codingChatInput.value = '';
-        codingChatInput.style.height = 'auto';
-
-        if (window.electronAPI && typeof window.electronAPI.sendMessage === 'function') {
-            await window.electronAPI.sendMessage({
-                text,
-                attachments: [],
-                filename: sessionFile
-            });
-        }
-    };
-
-    if (codingSendBtn && !codingSendBtn._hasListener) {
-        codingSendBtn._hasListener = true;
-        codingSendBtn.addEventListener('click', handleCodingSend);
-    }
-
-    if (codingChatInput && !codingChatInput._hasListener) {
-        codingChatInput._hasListener = true;
-        codingChatInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleCodingSend();
-            }
-        });
-
-        codingChatInput.addEventListener('input', () => {
-            codingChatInput.style.height = 'auto';
-            codingChatInput.style.height = Math.min(codingChatInput.scrollHeight, 150) + 'px';
-        });
-    }
+    // Sự kiện gửi tin nhắn của coding-send-button và coding-chat-input được quản lý tập trung tại chatInputHandler.js
 
     await loadSessionToChat(sessionFile, true);
 

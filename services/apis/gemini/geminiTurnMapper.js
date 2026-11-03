@@ -19,7 +19,6 @@ function combineSequentialTurnsForGemini(turns, isMultimodal) {
 
         let textContent = turn.text || "";
         if (role === "user") {
-            // Tiền xử lý bóc tách prompt sạch khỏi các lệnh thô /agent, /swarm
             textContent = extractCleanPrompt(textContent);
         }
 
@@ -37,7 +36,7 @@ function combineSequentialTurnsForGemini(turns, isMultimodal) {
                 parts.push({
                     functionCall: {
                         name: tc.name,
-                        args: tc.args || {}
+                        args: tc.args || tc.arguments || {}
                     }
                 });
             });
@@ -45,12 +44,12 @@ function combineSequentialTurnsForGemini(turns, isMultimodal) {
         else if ((role === "function" || role === "tool") && turn.toolResult) {
             let resObj = {};
             try {
-                resObj = JSON.parse(turn.toolResult.text);
+                resObj = typeof turn.toolResult.text === 'string' ? JSON.parse(turn.toolResult.text) : turn.toolResult.text;
                 if (typeof resObj !== "object" || resObj === null) {
-                    resObj = { result: turn.toolResult.text };
+                    resObj = { result: String(turn.toolResult.text) };
                 }
             } catch (e) {
-                resObj = { result: turn.toolResult.text };
+                resObj = { result: String(turn.toolResult.text) };
             }
             parts.push({
                 functionResponse: {
@@ -59,9 +58,8 @@ function combineSequentialTurnsForGemini(turns, isMultimodal) {
                 }
             });
         } else {
-            const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
-            if (turnAttachments && turnAttachments.length > 0) {
-                for (const att of turnAttachments) {
+            if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
+                for (const att of turn.attachments) {
                     if (att.type === 'image') {
                         if (isMultimodal && att.data) {
                             parts.push({
@@ -77,14 +75,17 @@ function combineSequentialTurnsForGemini(turns, isMultimodal) {
                         }
                     } else if (att.type === 'video') {
                         if (isMultimodal) {
-                            if (att.frames && att.frames.length > 0) {
+                            if (Array.isArray(att.frames) && att.frames.length > 0) {
                                 att.frames.forEach(frame => {
-                                    parts.push({
-                                        inlineData: {
-                                            mimeType: frame.mimeType || "image/jpeg",
-                                            data: frame.base64
-                                        }
-                                    });
+                                    const frameData = typeof frame === 'string' ? frame : (frame.base64 || frame.data || '');
+                                    if (frameData) {
+                                        parts.push({
+                                            inlineData: {
+                                                mimeType: "image/jpeg",
+                                                data: frameData
+                                            }
+                                        });
+                                    }
                                 });
                             } else if (att.data) {
                                 parts.push({

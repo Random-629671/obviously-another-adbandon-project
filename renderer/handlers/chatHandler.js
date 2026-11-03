@@ -21,38 +21,6 @@ export async function initChat() {
     setupChatActions();
     initDragAndDrop();
 
-    // Lắng nghe thêm Input và Send Button của Coding Mode
-    const codingInput = document.getElementById('coding-chat-input');
-    const codingSendBtn = document.getElementById('coding-send-button');
-    if (codingSendBtn && !codingSendBtn._hasCodingListener) {
-        codingSendBtn._hasCodingListener = true;
-        const triggerSendCoding = () => {
-            const val = codingInput ? codingInput.value.trim() : '';
-            if (val && appContext.sendMessageCore) {
-                appContext.sendMessageCore(val);
-                if (codingInput) codingInput.value = '';
-            } else if (val) {
-                const mainInput = document.getElementById('chat-input');
-                const mainSend = document.getElementById('send-button');
-                if (mainInput && mainSend) {
-                    mainInput.value = val;
-                    mainSend.click();
-                    if (codingInput) codingInput.value = '';
-                }
-            }
-        };
-
-        codingSendBtn.addEventListener('click', triggerSendCoding);
-        if (codingInput) {
-            codingInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    triggerSendCoding();
-                }
-            });
-        }
-    }
-
     const config = await window.electronAPI.getConfig();
     const codingModeBadge = document.getElementById('coding-mode-badge');
     if (codingModeBadge) {

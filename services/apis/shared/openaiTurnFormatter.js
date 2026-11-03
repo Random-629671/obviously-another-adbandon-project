@@ -20,13 +20,13 @@ function combineSequentialTurnsForOpenAI(turns, isMultimodal) {
                     type: "function",
                     function: {
                         name: tc.name,
-                        arguments: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args || {})
+                        arguments: typeof tc.args === "string" ? tc.args : JSON.stringify(tc.args || tc.arguments || {})
                     }
                 }))
             });
         }
         // 2. Ánh xạ Native Tool Response (Tool role)
-        else if (turn.role === "system" && turn.toolResult) {
+        else if ((role === "tool" || role === "system") && turn.toolResult) {
             messages.push({
                 role: "tool",
                 tool_call_id: turn.toolResult.id,
@@ -42,7 +42,6 @@ function combineSequentialTurnsForOpenAI(turns, isMultimodal) {
 
             let textContent = turn.text || "";
             if (role === "user") {
-                // Tiền xử lý bóc tách prompt sạch khỏi các lệnh thô /agent, /swarm
                 textContent = extractCleanPrompt(textContent);
             }
 
@@ -51,27 +50,40 @@ function combineSequentialTurnsForOpenAI(turns, isMultimodal) {
             }
 
             const contentParts = [];
-            const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
-            if (turnAttachments && turnAttachments.length > 0) {
-                for (const att of turnAttachments) {
+            if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
+                for (const att of turn.attachments) {
                     if (att.type === 'image' && isMultimodal) {
-                        const imageUrl = att.cloudUrl || (att.data ? `data:${att.mimeType || "image/jpeg"};base64,${att.data}` : null);
-                        if (imageUrl) {
+                        if (att.data) {
                             contentParts.push({
                                 type: "image_url",
-                                image_url: { url: imageUrl }
-                            });
-                        }
-                    } else if (att.type === 'video' && isMultimodal) {
-                        if (att.cloudUrl) {
-                            contentParts.push({
-                                type: "video_url",
-                                video_url: { url: att.cloudUrl }
+                                image_url: { url: `data:${att.mimeType || "image/jpeg"};base64,${att.data}` }
                             });
                         } else {
                             contentParts.push({
                                 type: "text",
-                                text: `--- ATTACHED VIDEO: ${att.name || 'Unnamed Video'} (${att.mimeType || 'video/mp4'}) [Cloud Upload Unavailable - Inline base64 video is not supported by the API Provider] ---`
+                                text: `--- ATTACHED IMAGE: ${att.name || 'Unnamed Image'} ---`
+                            });
+                        }
+                    } else if (att.type === 'video' && isMultimodal) {
+                        if (Array.isArray(att.frames) && att.frames.length > 0) {
+                            att.frames.forEach(frame => {
+                                const frameData = typeof frame === 'string' ? frame : (frame.base64 || frame.data || '');
+                                if (frameData) {
+                                    contentParts.push({
+                                        type: "image_url",
+                                        image_url: { url: `data:image/jpeg;base64,${frameData}` }
+                                    });
+                                }
+                            });
+                        } else if (att.data) {
+                            contentParts.push({
+                                type: "image_url",
+                                image_url: { url: `data:${att.mimeType || "image/jpeg"};base64,${att.data}` }
+                            });
+                        } else {
+                            contentParts.push({
+                                type: "text",
+                                text: `--- ATTACHED VIDEO: ${att.name || 'Unnamed Video'} (${att.mimeType || 'video/mp4'}) ---`
                             });
                         }
                     } else if (att.type === 'text' && att.data) {

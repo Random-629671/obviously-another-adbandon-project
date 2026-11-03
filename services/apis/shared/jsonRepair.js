@@ -156,14 +156,12 @@ function cleanAndParseJSON(rawText, fallbackObj = null) {
     try {
         return JSON.parse(cleaned);
     } catch (e) {
-        log.warn("[jsonRepair] Phân tích JSON thất bại sau khi sửa đổi, trả về cấu trúc fallback. Lỗi:", e.message);
+        log.warn("[jsonRepair] Phân tích JSON thất bại sau khi sửa đổi. Lỗi:", e.message);
         if (fallbackObj !== null) {
             return fallbackObj;
         }
-        return {
-            overallTone: "neutral",
-            segments: [{ tone: "neutral", message: rawText }]
-        };
+        // Trả về null tường minh để tầng trên xử lý lỗi thay vì tự ý che giấu lỗi bằng segment giả
+        return null;
     }
 }
 

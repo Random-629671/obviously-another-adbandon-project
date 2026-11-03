@@ -96,11 +96,7 @@ async function optimizeVideoToFrames(file, targetFPS = 1, maxFrames = 10, maxRes
                         ctx.drawImage(video, 0, 0, width, height);
 
                         const base64Data = canvas.toDataURL('image/jpeg', 0.7);
-                        extractedFrames.push({
-                            timestamp: time.toFixed(1),
-                            base64: base64Data.split(',')[1],
-                            mimeType: 'image/jpeg'
-                        });
+                        extractedFrames.push(base64Data.split(',')[1]);
                         resSeek();
                     };
                 });
@@ -197,9 +193,10 @@ export async function handleFileAttachment(file) {
                 type: 'image',
                 name: file.name,
                 mimeType: optimized.mimeType,
-                path: filePath, 
+                path: filePath || null, 
                 data: optimized.base64,
-                previewUrl: URL.createObjectURL(file)
+                previewUrl: URL.createObjectURL(file),
+                frames: null
             });
         } else if (isVideo) {
             const optimized = await optimizeVideoToFrames(file, 1, 10, 640);
@@ -208,18 +205,27 @@ export async function handleFileAttachment(file) {
                     type: 'video',
                     name: file.name,
                     mimeType: mimeType || 'video/mp4',
-                    path: filePath,
+                    path: filePath || null,
                     frames: optimized.frames,
-                    data: optimized.frames[0]?.base64 || null,
+                    data: optimized.frames[0] || null,
                     previewUrl: URL.createObjectURL(file)
                 });
             }
         } else if (isText) {
+            const textContent = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => resolve(e.target.result);
+                reader.onerror = (e) => reject(new Error("Lỗi đọc file văn bản: " + e.message));
+                reader.readAsText(file);
+            });
             chatState.attachedFiles.push({
                 type: 'text',
                 name: file.name,
-                path: filePath,
-                previewUrl: null
+                mimeType: 'text/plain',
+                path: filePath || null,
+                data: typeof textContent === 'string' ? textContent : null,
+                previewUrl: null,
+                frames: null
             });
         } else {
             alert(getString('unsupportedFile', file.name));
@@ -229,9 +235,11 @@ export async function handleFileAttachment(file) {
         chatState.attachedFiles.push({
             type: isImage ? 'image' : (isVideo ? 'video' : 'text'),
             name: file.name,
-            mimeType: mimeType,
-            path: filePath,
-            previewUrl: isText ? null : URL.createObjectURL(file)
+            mimeType: mimeType || (isImage ? 'image/jpeg' : (isVideo ? 'video/mp4' : 'text/plain')),
+            path: filePath || null,
+            data: null,
+            previewUrl: isText ? null : URL.createObjectURL(file),
+            frames: null
         });
     } finally {
         UIElements.chatInput.placeholder = originalInputPlaceholder;

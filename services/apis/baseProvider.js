@@ -7,6 +7,12 @@ const {
 const { repairJSONString, findBalancedJSONObject, cleanAndParseJSON } = require('./shared/jsonRepair.js');
 const { parseSSE } = require('./shared/sseParser.js');
 const { combineSequentialTurnsForOpenAI } = require('./shared/openaiTurnFormatter.js');
+const { 
+    createProviderTurnResult, 
+    validateProviderTurnResult, 
+    createTokenUsage, 
+    createNormalizedToolCall 
+} = require('../../utils/core/contracts');
 
 class BaseProvider {
     static defaultDailySummarySchema = defaultDailySummarySchema;
@@ -41,6 +47,22 @@ class BaseProvider {
 
     async initalMessageMaker(prompt) {
         return "";
+    }
+
+    createProviderResult(params) {
+        return createProviderTurnResult(params);
+    }
+
+    validateProviderResult(res) {
+        return validateProviderTurnResult(res);
+    }
+
+    createUsage(params) {
+        return createTokenUsage(params);
+    }
+
+    createToolCall(params) {
+        return createNormalizedToolCall(params);
     }
 
     // Helper utilities delegating to shared modules for backward compatibility

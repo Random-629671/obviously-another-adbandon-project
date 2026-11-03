@@ -4,6 +4,11 @@ const chatbotService = require('../../serviceHandler.js');
 const historyManager = require('../../../session/historyManager.js');
 const projectStringHandler = require('../../../../utils/config/projectStringHandler.js');
 const proactiveScheduler = require('../proactiveScheduler.js');
+const { 
+    createSendMessageRequest, 
+    validateSendMessageRequest,
+    ContractViolationError 
+} = require('../../../../utils/core/contracts');
 
 function registerChatIpc(mainWindow) {
     ipcMain.on('send-message', async (event, userMessage) => {
@@ -24,15 +29,36 @@ function registerChatIpc(mainWindow) {
         }
 
         try {
-            const logMsg = typeof userMessage === 'string' ? userMessage : userMessage.message;
-            log.info(`User: ${logMsg}`);
+            let request;
+            if (typeof userMessage === 'string') {
+                request = createSendMessageRequest({
+                    text: userMessage.trim(),
+                    source: 'main'
+                });
+            } else if (typeof userMessage === 'object' && userMessage !== null) {
+                const textContent = userMessage.text !== undefined ? userMessage.text : (userMessage.message || '');
+                request = createSendMessageRequest({
+                    text: textContent,
+                    attachments: Array.isArray(userMessage.attachments) ? userMessage.attachments : [],
+                    sessionFilename: userMessage.sessionFilename || userMessage.filename || null,
+                    source: userMessage.source || 'main',
+                    meta: userMessage.meta || {}
+                });
+            } else {
+                throw new ContractViolationError('SendMessageRequest', 'root', 'object or string', userMessage);
+            }
+
+            // Gán bí danh message để đảm bảo tương thích hoàn hảo với serviceHandler
+            request.message = request.text;
+
+            log.info(`User [${request.source}]: ${request.text}`);
             mainWindow.webContents.send('bot-response', {
                 type: 'text',
                 message: '...',
                 meta: {}
             });
 
-            await chatbotService.sendMessage(userMessage);
+            await chatbotService.sendMessage(request);
             proactiveScheduler.onUserMessageSent();
         } catch (err) {
             log.alert("Error handling send-message IPC:", err);
