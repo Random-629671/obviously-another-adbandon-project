@@ -41,3 +41,5 @@ trace.js
 changes.txt
 
 data/mcpCache/
+
+.agent/

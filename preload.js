@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const { marked } = require('marked');
 const hljs = require('highlight.js');
+const contracts = require('./utils/core/contracts');
 
 const customRenderer = {
     code(token) {
@@ -118,6 +119,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
         } catch (e) {
             return text;
         }
+    },
+
+    contracts: {
+        createEnvelope: (params) => contracts.createEnvelope(params),
+        validateEnvelope: (envelope) => contracts.validateEnvelope(envelope),
+        createSendMessageRequest: (params) => contracts.createSendMessageRequest(params),
+        validateSendMessageRequest: (req) => contracts.validateSendMessageRequest(req),
+        createSessionActionRequest: (params) => contracts.createSessionActionRequest(params),
+        validateSessionActionRequest: (req) => contracts.validateSessionActionRequest(req),
+        createCodingMetaUpdateRequest: (params) => contracts.createCodingMetaUpdateRequest(params),
+        validateCodingMetaUpdateRequest: (req) => contracts.validateCodingMetaUpdateRequest(req),
+        createAttachment: (params) => contracts.createAttachment(params),
+        validateAttachment: (att) => contracts.validateAttachment(att),
+        createTurn: (params) => contracts.createTurn(params),
+        validateTurn: (turn) => contracts.validateTurn(turn),
+        VALID_ENVELOPE_TYPES: contracts.VALID_ENVELOPE_TYPES,
+        VALID_EMOTION_TONES: contracts.VALID_EMOTION_TONES,
+        VALID_MESSAGE_SOURCES: contracts.VALID_MESSAGE_SOURCES,
+        VALID_SESSION_ACTIONS: contracts.VALID_SESSION_ACTIONS
     },
 
     on: (channel, func) => {
