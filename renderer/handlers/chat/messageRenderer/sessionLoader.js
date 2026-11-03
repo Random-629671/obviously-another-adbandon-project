@@ -24,7 +24,13 @@ export async function loadSessionToChat(filename, isCodingMode = false) {
     
     if (!sessionData || !sessionData.turns) {
         appContext.setActiveSessionTurnsCount(0);
-        addChatMessage('system', getString('emptySession'));
+        addChatMessage({
+            id: `empty_${Date.now()}`,
+            type: 'status',
+            content: getString('emptySession'),
+            tone: 'neutral',
+            meta: { sender: 'system' }
+        });
         return;
     }
 
@@ -45,19 +51,10 @@ export async function loadSessionToChat(filename, isCodingMode = false) {
     let lastDateStr = "";
 
     sessionData.turns.forEach((turn, index) => {
-        let textToDisplay = turn.text || "";
         const turnDate = new Date(turn.createTime).toLocaleDateString();
         if (turnDate !== lastDateStr) {
             if (index > 0) addDateSeparator(turnDate);
             lastDateStr = turnDate;
-        }
-
-        if (!turn.isThought && typeof textToDisplay === 'string' && textToDisplay.includes('<think>')) {
-            const thinkRegex = /<think>([\s\S]*?)<\/think>/gi;
-            textToDisplay = textToDisplay.replace(thinkRegex, (match, p1) => {
-                thoughtsBuffer += p1.trim() + "\n";
-                return "";
-            }).trim();
         }
 
         if (turn.isThought) {
@@ -66,37 +63,51 @@ export async function loadSessionToChat(filename, isCodingMode = false) {
         }
 
         const sender = (turn.role === 'model' || turn.role === 'system') ? 'bot' : 'user';
-        const turnAttachments = turn.attachments || (turn.attachment ? [turn.attachment] : []);
-        const turnCallId = turn.toolResult?.id || turn.toolCalls?.[0]?.id || null;
+        const turnAttachments = Array.isArray(turn.attachments)
+            ? turn.attachments
+            : (turn.attachment ? [turn.attachment] : []);
+        const callId = turn.toolResult?.id || turn.toolCalls?.[0]?.id || null;
+        const toolName = turn.toolResult?.name || turn.toolCalls?.[0]?.name || '';
+        const args = turn.toolCalls?.[0]?.args || null;
 
-        const isToolTurn = !!(turn.toolResult || (turn.toolCalls && turn.toolCalls.length > 0));
+        let type = 'text';
+        if (turn.toolCalls && turn.toolCalls.length > 0) {
+            type = 'tool_call';
+        } else if (turn.toolResult) {
+            type = 'tool_result';
+        } else if (turn.isError || turn.metadata?.isError || turn.metadata?.type === 'error') {
+            type = 'error';
+        } else if (turn.metadata?.isSwarmInternal) {
+            type = 'swarm_step';
+        }
 
-        const hasErrorText = !isToolTurn && typeof textToDisplay === 'string' && (
-            textToDisplay.startsWith('[ERROR]') ||
-            textToDisplay.startsWith('[Swarm Error]') ||
-            textToDisplay.startsWith('[Agent Error]') ||
-            textToDisplay.startsWith('⚠️ **[Agent Error]**') ||
-            textToDisplay.startsWith('⚠️ **[Swarm Error]**')
-        );
+        const isError = Boolean(turn.isError || turn.metadata?.isError || type === 'error');
 
-        const isError = !isToolTurn && !!(turn.isError || turn.metadata?.isError || hasErrorText);
+        const envelope = {
+            id: `turn_${index}_${turn.id || Date.now()}`,
+            type,
+            content: turn.text || "",
+            tone: isError ? 'serious' : 'neutral',
+            meta: {
+                sender,
+                turnIndex: index,
+                timestamp: turn.createTime,
+                thoughts: thoughtsBuffer.trim(),
+                attachments: turnAttachments,
+                callId,
+                toolName,
+                args,
+                toolCalls: turn.toolCalls || null,
+                toolResult: turn.toolResult || null,
+                agentKey: turn.metadata?.agentKey || null,
+                agentName: turn.metadata?.agentName || null,
+                isStepDone: Boolean(turn.metadata?.isStepDone),
+                isError,
+                ...(turn.metadata || {})
+            }
+        };
 
-        const turnMetadata = turn.metadata 
-            ? { ...turn.metadata, isError } 
-            : (isError ? { isError: true } : null);
-
-        addChatMessage(
-            sender, 
-            textToDisplay, 
-            turn.createTime, 
-            thoughtsBuffer.trim(), 
-            index, 
-            turnAttachments,
-            turnCallId, 
-            turn.toolCalls,
-            turn.toolResult,
-            turnMetadata
-        );
+        addChatMessage(envelope);
         thoughtsBuffer = "";
     });
 

@@ -18,7 +18,6 @@ export function requestStreamRender() {
         if (!chatState.streamingBubble) return;
         
         const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
-        let hasContent = false;
         let hasNormalContent = false;
         
         const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
@@ -30,7 +29,6 @@ export function requestStreamRender() {
             if (currentText.trim()) {
                 activeMsgText.innerHTML = markdownToHTML(currentText);
                 activeMsgText.style.display = 'block';
-                hasContent = true;
                 hasNormalContent = true;
             } else {
                 activeMsgText.style.display = 'none';
@@ -41,7 +39,6 @@ export function requestStreamRender() {
         if (thoughtContainer && chatState.streamingBubble._accumulatedThoughts !== undefined) {
             if (chatState.streamingBubble._accumulatedThoughts.trim()) {
                 thoughtContainer.style.display = 'block';
-                hasContent = true;
                 const headerEl = thoughtContainer.querySelector('.thought-header');
                 if (headerEl && !headerEl.textContent) {
                     headerEl.textContent = getString('thinkingProcess');
@@ -69,7 +66,7 @@ export function requestStreamRender() {
     }, renderDelay);
 }
 
-export function handleStreamingChunk(seg) {
+export function handleStreamingChunk(envelope) {
     if (chatState.wrappingbubble) {
         const textNode = chatState.wrappingbubble.querySelector('.message-text');
         const isPlaceholder = chatState.wrappingbubble.dataset?.isPlaceholder === "true";
@@ -79,17 +76,13 @@ export function handleStreamingChunk(seg) {
         }
     }
 
-    const type = seg.type || (seg.tone === "swarm-step" || seg.tone === "swarm_step" ? "swarm_step" : (seg.tone === "thinking" || seg.isThought ? "thought" : "text"));
-    const content = seg.content !== undefined ? seg.content : seg.message;
+    const type = envelope.type || "text";
+    const content = envelope.content !== undefined ? envelope.content : (envelope.message || "");
+    const meta = envelope.meta || {};
 
     if (type === "swarm_step") {
-        const normalizedSeg = {
-            ...seg,
-            type: "swarm_step",
-            message: content || ""
-        };
-        updateSwarmStreamChunk(normalizedSeg);
-        if (seg.isFinal) {
+        updateSwarmStreamChunk(envelope);
+        if (meta.isFinal || envelope.isFinal) {
             setStreamingState(false);
             updateTokenEstimate();
         }
@@ -97,13 +90,23 @@ export function handleStreamingChunk(seg) {
     }
 
     if (type === "tool_call" || type === "tool_result") {
-        addChatMessage('bot', seg);
+        addChatMessage(envelope);
         return;
     }
 
     const hasMessage = content && content !== "...";
     if (!chatState.streamingBubble && (hasMessage || type === "thought")) {
-        chatState.streamingBubble = addChatMessage('bot', { type: "text", content: "" });
+        chatState.streamingBubble = addChatMessage({
+            id: `stream_${Date.now()}`,
+            type: "text",
+            content: "",
+            tone: envelope.tone || "neutral",
+            meta: {
+                sender: "bot",
+                agentKey: meta.agentKey,
+                agentName: meta.agentName
+            }
+        });
         chatState.streamingBubble._accumulatedText = "";
         chatState.streamingBubble._accumulatedThoughts = "";
         
@@ -135,11 +138,11 @@ export function handleStreamingChunk(seg) {
             requestStreamRender();
         } else {
             if (chatState.streamingBubble) {
-                if (type === "error" || seg.tone === "serious") {
+                if (type === "error" || meta.isError || envelope.tone === "serious") {
                     chatState.streamingBubble.classList.add('error');
                 } else if (type === "warning") {
                     chatState.streamingBubble.classList.add('warning');
-                } else if (type === "info") {
+                } else if (type === "status") {
                     chatState.streamingBubble.classList.add('info');
                 }
                 chatState.streamingBubble._accumulatedText += content;
@@ -148,7 +151,10 @@ export function handleStreamingChunk(seg) {
         }
     }
 
-    if (seg.isDone) {
+    const isDone = Boolean(envelope.isDone || meta.isDone);
+    const isFinal = Boolean(envelope.isFinal || meta.isFinal);
+
+    if (isDone) {
         if (chatState.streamUpdateTimeout) {
             clearTimeout(chatState.streamUpdateTimeout);
             chatState.streamUpdateTimeout = null;
@@ -202,7 +208,7 @@ export function handleStreamingChunk(seg) {
             }
         }
         chatState.streamingBubble = null;
-        if (seg.isFinal) {
+        if (isFinal) {
             setStreamingState(false);
         }
         updateTokenEstimate();

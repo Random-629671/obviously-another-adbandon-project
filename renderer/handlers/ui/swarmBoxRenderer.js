@@ -136,14 +136,18 @@ export function appendSwarmSection(bodyEl, thoughts = "", content = "") {
     }
 }
 
-export function updateSwarmStreamChunk(seg) {
-    const agentKey = seg.agentKey || 'agent';
-    const agentName = seg.agentName || 'Swarm Agent';
+export function updateSwarmStreamChunk(envelope) {
+    const meta = envelope.meta || {};
+    const agentKey = meta.agentKey || envelope.agentKey || 'agent';
+    const agentName = meta.agentName || envelope.agentName || 'Swarm Agent';
+    const isStepDone = Boolean(meta.isStepDone || envelope.isStepDone);
+    const isThought = Boolean(meta.isThought || envelope.isThought || envelope.type === 'thought');
+    const content = envelope.content !== undefined ? envelope.content : (envelope.message || "");
 
-    const swarm = createSwarmBox(agentName, agentKey, seg.isStepDone ? 'completed' : 'loading');
+    const swarm = createSwarmBox(agentName, agentKey, isStepDone ? 'completed' : 'loading');
     const bodyEl = swarm.bodyEl;
 
-    if (seg.isStepDone) {
+    if (isStepDone) {
         if (swarm.statusEl) {
             swarm.statusEl.textContent = '✓ Completed';
             swarm.statusEl.className = 'swarm-status completed';
@@ -151,9 +155,9 @@ export function updateSwarmStreamChunk(seg) {
         return;
     }
 
-    if (!seg.message) return;
+    if (!content) return;
 
-    if (seg.isThought) {
+    if (isThought) {
         let lastThoughtContainer = bodyEl.lastElementChild?.classList?.contains('thought-container') 
             ? bodyEl.lastElementChild 
             : null;
@@ -181,7 +185,7 @@ export function updateSwarmStreamChunk(seg) {
 
         const thoughtContent = lastThoughtContainer.querySelector('.thought-content');
         if (thoughtContent) {
-            thoughtContent._rawText = (thoughtContent._rawText || "") + seg.message;
+            thoughtContent._rawText = (thoughtContent._rawText || "") + content;
             thoughtContent.innerHTML = markdownToHTML(thoughtContent._rawText);
         }
     } else {
@@ -208,7 +212,7 @@ export function updateSwarmStreamChunk(seg) {
             bodyEl.appendChild(lastTextEl);
         }
 
-        lastTextEl._rawText = (lastTextEl._rawText || "") + seg.message;
+        lastTextEl._rawText = (lastTextEl._rawText || "") + content;
         lastTextEl.innerHTML = markdownToHTML(lastTextEl._rawText);
         addCopyButtons(lastTextEl);
     }

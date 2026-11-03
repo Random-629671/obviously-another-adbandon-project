@@ -35,9 +35,15 @@ function sendLogToUI(logMessage) {
     }
 }
 
-function sendChatMessageToUI(sender, message, meta) {
+function sendChatMessageToUI(senderOrEnvelope, message, meta) {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
-        mainWindow.webContents.send('bot-response', { type: sender, message: message, meta: meta });
+        if (typeof senderOrEnvelope === 'object' && senderOrEnvelope !== null && !Array.isArray(senderOrEnvelope) && senderOrEnvelope.type && senderOrEnvelope.id) {
+            mainWindow.webContents.send('bot-response', { type: 'bot', message: senderOrEnvelope, meta: message || meta });
+        } else if (Array.isArray(senderOrEnvelope)) {
+            mainWindow.webContents.send('bot-response', { type: 'bot', message: senderOrEnvelope, meta: message || meta });
+        } else {
+            mainWindow.webContents.send('bot-response', { type: senderOrEnvelope, message: message, meta: meta });
+        }
     } else {
         console.log("Could not send chat message to UI: mainWindow is not available or destroyed.");
     }

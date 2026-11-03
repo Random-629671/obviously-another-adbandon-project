@@ -1,58 +1,80 @@
-export function normalizePayload(sender, message, timestamp, thoughts = "", index = null, attachments = [], callId = null, toolCalls = null, toolResult = null, metadata = null) {
-    let payload = {
-        type: "text",
-        content: "",
-        meta: {}
-    };
+/**
+ * Chuẩn hóa đối tượng ChatEnvelope cho tầng kết xuất Bong bóng giao diện (Bubble UI).
+ * Tuân thủ DoD Phase 3: Đọc trực tiếp envelope.type, envelope.content, envelope.meta.
+ * 
+ * @param {import('../../../../utils/core/contracts/contractTypes.js').ChatEnvelope|Object} envelope
+ * @returns {import('../../../../utils/core/contracts/contractTypes.js').ChatEnvelope}
+ */
+export function normalizePayload(envelope, ...legacyArgs) {
+    if (envelope && typeof envelope === 'object') {
+        const type = envelope.type || 'text';
+        const content = typeof envelope.content === 'string'
+            ? envelope.content
+            : (typeof envelope.message === 'string' ? envelope.message : '');
+        const meta = (envelope.meta && typeof envelope.meta === 'object' && !Array.isArray(envelope.meta))
+            ? { ...envelope.meta }
+            : {};
 
-    if (message && typeof message === 'object' && message.type) {
-        payload = { ...message };
-        if (!payload.meta) payload.meta = {};
-    } else {
-        payload.content = message || "";
-
-        const hasErrorPrefix = typeof payload.content === 'string' && (
-            payload.content.startsWith('[ERROR]') ||
-            payload.content.startsWith('[Swarm Error]') ||
-            payload.content.startsWith('[Agent Error]') ||
-            payload.content.startsWith('⚠️ **[Agent Error]**') ||
-            payload.content.startsWith('⚠️ **[Swarm Error]**')
-        );
-
-        const isErrorState = !!(
-            metadata?.isError ||
-            metadata?.type === "error" ||
-            payload.meta?.isError ||
-            hasErrorPrefix
-        );
-
-        // Ưu tiên tool_call và tool_result trước, không bị ghi đè thành error bubble
-        if (toolCalls && toolCalls.length > 0) {
-            payload.type = "tool_call";
-        } else if (toolResult) {
-            payload.type = "tool_result";
-        } else if (isErrorState) {
-            payload.type = "error";
-        } else if (metadata?.type === "warning") {
-            payload.type = "warning";
-        } else if (metadata?.type === "info") {
-            payload.type = "info";
-        } else if (metadata?.isSwarmInternal) {
-            payload.type = "swarm_step";
-        } else {
-            payload.type = "text";
-        }
-
-        payload.meta = {
-            callId: callId || toolResult?.id || (toolCalls && toolCalls[0]?.id),
-            toolName: toolResult?.name || (toolCalls && toolCalls[0]?.name),
-            args: toolCalls && toolCalls[0]?.args,
-            agentKey: metadata?.agentKey,
-            agentName: metadata?.agentName,
-            isStepDone: metadata?.isStepDone || false,
-            isError: (payload.type === "error")
+        return {
+            id: envelope.id || `env_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            type,
+            content,
+            tone: envelope.tone || 'neutral',
+            meta: {
+                sender: meta.sender || 'bot',
+                turnIndex: meta.turnIndex !== undefined ? meta.turnIndex : (meta.index !== undefined ? meta.index : null),
+                timestamp: meta.timestamp || null,
+                thoughts: typeof meta.thoughts === 'string' ? meta.thoughts : '',
+                attachments: Array.isArray(meta.attachments) ? meta.attachments : [],
+                callId: meta.callId || null,
+                toolName: meta.toolName || '',
+                args: meta.args || null,
+                toolCalls: meta.toolCalls || null,
+                toolResult: meta.toolResult || null,
+                agentName: meta.agentName || null,
+                agentKey: meta.agentKey || null,
+                isStepDone: Boolean(meta.isStepDone),
+                isError: Boolean(meta.isError || type === 'error'),
+                ...meta
+            }
         };
     }
 
-    return payload;
+    const [legacyMessage, legacyTimestamp, legacyThoughts, legacyIndex, legacyAttachments, legacyCallId, legacyToolCalls, legacyToolResult, legacyMeta] = legacyArgs;
+    const sender = typeof envelope === 'string' ? envelope : 'bot';
+    
+    let resolvedType = 'text';
+    if (legacyToolCalls && legacyToolCalls.length > 0) {
+        resolvedType = 'tool_call';
+    } else if (legacyToolResult) {
+        resolvedType = 'tool_result';
+    } else if (legacyMeta?.isError || legacyMeta?.type === 'error') {
+        resolvedType = 'error';
+    } else if (legacyMeta?.isSwarmInternal) {
+        resolvedType = 'swarm_step';
+    }
+
+    return {
+        id: `env_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        type: resolvedType,
+        content: typeof legacyMessage === 'string' ? legacyMessage : '',
+        tone: 'neutral',
+        meta: {
+            sender,
+            turnIndex: legacyIndex !== undefined ? legacyIndex : null,
+            timestamp: legacyTimestamp || null,
+            thoughts: typeof legacyThoughts === 'string' ? legacyThoughts : '',
+            attachments: Array.isArray(legacyAttachments) ? legacyAttachments : [],
+            callId: legacyCallId || legacyToolResult?.id || legacyToolCalls?.[0]?.id || null,
+            toolName: legacyToolResult?.name || legacyToolCalls?.[0]?.name || '',
+            args: legacyToolCalls?.[0]?.args || null,
+            toolCalls: legacyToolCalls || null,
+            toolResult: legacyToolResult || null,
+            agentKey: legacyMeta?.agentKey || null,
+            agentName: legacyMeta?.agentName || null,
+            isStepDone: Boolean(legacyMeta?.isStepDone),
+            isError: resolvedType === 'error',
+            ...(legacyMeta || {})
+        }
+    };
 }

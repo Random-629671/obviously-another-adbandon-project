@@ -60,7 +60,18 @@ export async function initChat() {
                 chatState.streamingBubble.remove();
                 chatState.streamingBubble = null;
             }
-            addChatMessage('bot', `[ERROR] ${message}`, null, "", null, [], null, null, null, { isError: true, type: 'error' });
+
+            const errorText = typeof message === 'string'
+                ? message
+                : (message?.content || message?.message || 'Unknown error');
+
+            addChatMessage({
+                id: `err_${Date.now()}`,
+                type: 'error',
+                content: errorText,
+                tone: 'serious',
+                meta: { isError: true, sender: 'bot' }
+            });
             return;
         }
 
@@ -73,7 +84,13 @@ export async function initChat() {
         if (typeof message === 'string') {
             if (message === '...') {
                 if (!chatState.wrappingbubble) {
-                    chatState.wrappingbubble = addChatMessage('bot', '...');
+                    chatState.wrappingbubble = addChatMessage({
+                        id: `wrap_${Date.now()}`,
+                        type: 'text',
+                        content: '...',
+                        tone: 'neutral',
+                        meta: { isPlaceholder: true, sender: 'bot' }
+                    });
                     if (chatState.wrappingbubble) {
                         chatState.wrappingbubble.dataset.isPlaceholder = "true";
                     }
@@ -81,11 +98,18 @@ export async function initChat() {
                 if (UIElements.chatWindow) UIElements.chatWindow.scrollTop = UIElements.chatWindow.scrollHeight;
                 return;
             } else {
-                message = [{ message }];
+                message = [{
+                    id: `msg_${Date.now()}`,
+                    type: 'text',
+                    content: message,
+                    tone: 'neutral',
+                    meta: { sender: 'bot' }
+                }];
             }
         }
 
-        if (Array.isArray(message) && message.length > 0 && message[0].isChunk) {
+        const isStreamChunkArray = Array.isArray(message) && message.length > 0 && Boolean(message[0].isChunk || message[0].meta?.isChunk);
+        if (isStreamChunkArray) {
             for (const seg of message) {
                 handleStreamingChunk(seg);
             }

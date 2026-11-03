@@ -1,14 +1,10 @@
 const log = require('../../../utils/core/logger.js');
 const mcpHandler = require('../mcpHandler.js');
 const projectStringHandler = require('../../../utils/config/projectStringHandler.js');
-const {
-    createWarningSegment,
-    createToolCallSegment,
-    createToolResultSegment
-} = require('./segmentFactory.js');
+const { createEnvelope } = require('../../../utils/core/contracts/envelopeContract.js');
 
 /**
- * Thực thi một công cụ đơn lẻ, phòng vệ lỗi lặp vô hạn và ghi nhật ký đồng bộ lên UI/Lịch sử
+ * Thực thi một công cụ đơn lẻ, phòng vệ lỗi lặp vô hạn và ghi nhật ký đồng bộ lên UI/Lịch sử qua ChatEnvelope.
  */
 async function executeSingleTool({
     call,
@@ -21,7 +17,7 @@ async function executeSingleTool({
 }) {
     const toolName = call.name;
     const args = call.args || {};
-    const callId = call.id;
+    const callId = call.id || `call_${Date.now()}`;
     const argsStr = JSON.stringify(args);
 
     const agentKey = swarmMetadata ? swarmMetadata.agentKey : null;
@@ -34,26 +30,45 @@ async function executeSingleTool({
         const warningMsg = projectStringHandler.getString('safeguardLoopDetected', toolName);
         
         sendChatMessageToUI([
-            createWarningSegment({
-                message: warningMsg,
-                agentKey,
-                agentName
+            createEnvelope({
+                type: 'error',
+                content: warningMsg,
+                tone: 'serious',
+                meta: {
+                    isError: true,
+                    isWarning: true,
+                    agentKey,
+                    agentName,
+                    callId,
+                    toolName
+                }
             })
         ], {}, sessionScope);
 
-        await sessionScope.addTurn("system", warningMsg, false, [], null, null, { ...(swarmMetadata || {}), type: "warning" });
+        await sessionScope.addTurn("system", warningMsg, false, [], null, null, {
+            ...(swarmMetadata || {}),
+            type: "warning",
+            isError: true,
+            callId,
+            toolName
+        });
         continueLoopObj.value = false;
         return;
     }
 
-    // Gửi Tool Call thông báo đến Renderer UI
+    // Gửi Tool Call dạng ChatEnvelope chuẩn đến Renderer UI
     sendChatMessageToUI([
-        createToolCallSegment({
-            callId,
-            toolName,
-            args,
-            agentKey,
-            agentName
+        createEnvelope({
+            type: 'tool_call',
+            content: `[Calling ${toolName}...]`,
+            tone: 'neutral',
+            meta: {
+                callId,
+                toolName,
+                args,
+                agentKey,
+                agentName
+            }
         })
     ], {}, sessionScope);
 
@@ -85,14 +100,20 @@ async function executeSingleTool({
     // Lưu vết để phục vụ kiểm tra bẫy lặp vô hạn
     executedToolCalls.push({ name: toolName, argsStr, isError });
 
-    // Gửi kết quả Tool Result dạng envelope chuẩn lên UI (render qua toolResultBubble)
+    // Gửi kết quả Tool Result dạng ChatEnvelope chuẩn lên UI
     sendChatMessageToUI([
-        createToolResultSegment({
-            callId,
-            toolName,
-            toolResultStr,
-            agentKey,
-            agentName
+        createEnvelope({
+            type: 'tool_result',
+            content: toolResultStr,
+            tone: isError ? 'frustrated' : 'neutral',
+            meta: {
+                callId,
+                toolName,
+                args,
+                agentKey,
+                agentName,
+                isError
+            }
         })
     ], {}, sessionScope);
 
@@ -102,8 +123,13 @@ async function executeSingleTool({
         text: toolResultStr
     };
 
-    // Tool Result được ghi nhận là một lượt system bình thường để cung cấp context cho LLM
-    await sessionScope.addTurn("system", toolResultStr, false, [], null, toolResultPayload, swarmMetadata);
+    // Tool Result được ghi nhận là một lượt system để cung cấp context cho LLM
+    await sessionScope.addTurn("system", toolResultStr, false, [], null, toolResultPayload, {
+        ...(swarmMetadata || {}),
+        callId,
+        agentKey,
+        isError
+    });
 }
 
 module.exports = {

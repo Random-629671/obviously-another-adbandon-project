@@ -1,7 +1,7 @@
-const { createThoughtSegment, createTextSegment, createSwarmStepSegment } = require('./segmentFactory.js');
+const { createEnvelope } = require('../../../utils/core/contracts/envelopeContract.js');
 
 /**
- * Quản lý bộ đệm streaming text/thought để tối ưu tần suất gửi IPC sang Renderer UI
+ * Quản lý bộ đệm streaming text/thought để tối ưu tần suất gửi IPC sang Renderer UI theo chuẩn ChatEnvelope.
  */
 class StreamBuffer {
     constructor({
@@ -42,46 +42,40 @@ class StreamBuffer {
 
         if (!this.text && !this.thoughts) return;
 
-        const segments = [];
+        const envelopes = [];
 
         if (this.thoughts) {
-            if (this.uiType === "swarm_step") {
-                segments.push(createSwarmStepSegment({
-                    content: this.thoughts,
-                    agentName: this.agentName,
-                    agentKey: this.agentKey,
-                    isThought: true
-                }));
-            } else {
-                segments.push(createThoughtSegment({
-                    content: this.thoughts,
+            envelopes.push(createEnvelope({
+                type: this.uiType === "swarm_step" ? "swarm_step" : "thought",
+                content: this.thoughts,
+                tone: "neutral",
+                meta: {
+                    isThought: true,
+                    isChunk: true,
                     agentName: this.agentName,
                     agentKey: this.agentKey
-                }));
-            }
+                }
+            }));
             this.thoughts = "";
         }
 
         if (this.text) {
-            if (this.uiType === "swarm_step") {
-                segments.push(createSwarmStepSegment({
-                    content: this.text,
-                    agentName: this.agentName,
-                    agentKey: this.agentKey,
-                    isThought: false
-                }));
-            } else {
-                segments.push(createTextSegment({
-                    content: this.text,
+            envelopes.push(createEnvelope({
+                type: this.uiType === "swarm_step" ? "swarm_step" : "text",
+                content: this.text,
+                tone: "neutral",
+                meta: {
+                    isThought: false,
+                    isChunk: true,
                     agentName: this.agentName,
                     agentKey: this.agentKey
-                }));
-            }
+                }
+            }));
             this.text = "";
         }
 
-        if (segments.length > 0) {
-            this.onFlush(segments);
+        if (envelopes.length > 0) {
+            this.onFlush(envelopes);
         }
     }
 

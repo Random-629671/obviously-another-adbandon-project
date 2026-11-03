@@ -5,11 +5,24 @@ const codingManager = require('../../coding/codingManager.js');
 const { estimateSessionTokens } = require('./tokenEstimator.js');
 const { executeSingleTool } = require('./singleToolRunner.js');
 const StreamBuffer = require('./streamBuffer.js');
-const {
-    createTextSegment,
-    createThoughtSegment,
-    createSwarmStepSegment
-} = require('./segmentFactory.js');
+const { createEnvelope } = require('../../../utils/core/contracts/envelopeContract.js');
+
+/**
+ * Tách biệt thẻ <think>...</think> ngay tại tầng Services trước khi ghi xuống Session.
+ * @param {string} rawText
+ * @returns {{ text: string, thoughts: string }}
+ */
+function extractInlineThoughts(rawText) {
+    if (typeof rawText !== 'string' || !rawText.includes('<think>')) {
+        return { text: rawText || '', thoughts: '' };
+    }
+    let thoughts = '';
+    const text = rawText.replace(/<think>([\s\S]*?)<\/think>/gi, (_, p1) => {
+        thoughts += p1.trim() + '\n';
+        return '';
+    }).trim();
+    return { text, thoughts: thoughts.trim() };
+}
 
 /**
  * Xử lý vòng lặp gọi công cụ ở chế độ Normal Mode
@@ -42,7 +55,7 @@ async function runNormalModeStep({
         uiType,
         agentName,
         agentKey,
-        onFlush: (segments) => sendChatMessageToUI(segments, {}, sessionScope)
+        onFlush: (envelopes) => sendChatMessageToUI(envelopes, {}, sessionScope)
     });
 
     const safeRequestContext = requestContext || {};
@@ -67,22 +80,32 @@ async function runNormalModeStep({
 
     if (!isSessionActive()) return { isAborted: true };
 
+    // Bóc tách suy nghĩ nội dòng nếu LLM sinh thẻ <think> trong dòng văn bản
+    if (stepText.includes('<think>')) {
+        const extracted = extractInlineThoughts(stepText);
+        stepText = extracted.text;
+        if (extracted.thoughts) {
+            stepThoughts = stepThoughts ? `${stepThoughts}\n${extracted.thoughts}` : extracted.thoughts;
+        }
+    }
+
     // Xử lý trường hợp mô hình trả về segments lỗi hoặc văn bản rỗng
     if (result && result.segments && !result.functionCalls && stepText.trim() === "" && stepThoughts.trim() === "") {
-        const standardSegments = result.segments.map(seg => ({
+        const standardEnvelopes = result.segments.map(seg => createEnvelope({
             type: (seg.tone === "thinking" || seg.isThought) ? "thought" : (uiType === "swarm_step" ? "swarm_step" : "text"),
-            tone: seg.tone || "neutral",
-            agentName,
-            agentKey,
-            content: seg.message,
-            message: seg.message,
-            isChunk: true,
-            isDone: true,
-            meta: { agentName, agentKey, isError: !!(result.isError || seg.tone === "error") }
+            content: seg.message || "",
+            tone: seg.tone || "serious",
+            meta: {
+                agentName,
+                agentKey,
+                isChunk: true,
+                isDone: true,
+                isError: Boolean(result.isError || seg.tone === "error")
+            }
         }));
-        sendChatMessageToUI(standardSegments, {}, sessionScope);
+        sendChatMessageToUI(standardEnvelopes, {}, sessionScope);
         const errorText = result.segments.map(s => s.message).join("\n");
-        const hasError = !!(result.isError || result.segments.some(s => s.tone === "error" || s.isError));
+        const hasError = Boolean(result.isError || result.segments.some(s => s.tone === "error" || s.isError));
         await sessionScope.addTurn("model", errorText, false, [], null, null, { ...(swarmMetadata || {}), isError: hasError });
         return { shouldStop: true, stepText, stepThoughts };
     }
@@ -90,9 +113,16 @@ async function runNormalModeStep({
     // Xử lý khi mô hình yêu cầu gọi Tool
     if (result && result.functionCalls && result.functionCalls.length > 0) {
         sendChatMessageToUI([
-            uiType === "swarm_step"
-                ? createSwarmStepSegment({ agentName, agentKey, isDone: true })
-                : createTextSegment({ agentName, agentKey, isDone: true })
+            createEnvelope({
+                type: uiType === "swarm_step" ? "swarm_step" : "text",
+                content: "",
+                tone: "neutral",
+                meta: {
+                    agentName,
+                    agentKey,
+                    isDone: true
+                }
+            })
         ], {}, sessionScope);
 
         if (stepThoughts.trim()) {
@@ -131,7 +161,7 @@ async function runNormalModeStep({
         return { hasToolCalls: true, stepText, stepThoughts };
     }
 
-    // Trường hợp kết thúc lượt phản hồi thông thường
+    // Kết thúc lượt phản hồi thông thường: ghi turns suy nghĩ và phản hồi đã làm sạch
     if (stepThoughts.trim()) {
         await sessionScope.addTurn("model", stepThoughts.trim(), true, [], null, null, swarmMetadata);
     }
@@ -168,15 +198,25 @@ async function runNeuroModeStep({
     if (!isSessionActive()) return { isAborted: true };
 
     if (result && result.functionCalls && result.functionCalls.length > 0) {
-        const precedingSegments = [];
+        const precedingEnvelopes = [];
         if (result.precedingThoughts && result.precedingThoughts.trim()) {
-            precedingSegments.push(createThoughtSegment({ content: result.precedingThoughts.trim(), isDone: true }));
+            precedingEnvelopes.push(createEnvelope({
+                type: 'thought',
+                content: result.precedingThoughts.trim(),
+                tone: 'neutral',
+                meta: { isDone: true }
+            }));
         }
         if (result.precedingText && result.precedingText.trim() && result.precedingText !== '...') {
-            precedingSegments.push(createTextSegment({ content: result.precedingText.trim(), isDone: true }));
+            precedingEnvelopes.push(createEnvelope({
+                type: 'text',
+                content: result.precedingText.trim(),
+                tone: 'neutral',
+                meta: { isDone: true }
+            }));
         }
-        if (precedingSegments.length > 0) {
-            sendChatMessageToUI(precedingSegments, {}, sessionScope);
+        if (precedingEnvelopes.length > 0) {
+            sendChatMessageToUI(precedingEnvelopes, {}, sessionScope);
         }
 
         if (result.precedingThoughts && result.precedingThoughts.trim()) {
@@ -217,34 +257,39 @@ async function runNeuroModeStep({
         let responseText = "";
         const filteredSegments = result.segments.filter(seg => seg.message !== "...");
 
-        const hasError = !!(result.isError || filteredSegments.some(seg => seg.tone === "error" || seg.isError));
+        const hasError = Boolean(result.isError || filteredSegments.some(seg => seg.tone === "error" || seg.isError));
 
-        const standardSegments = filteredSegments.map(seg => ({
+        const standardEnvelopes = filteredSegments.map(seg => createEnvelope({
             type: (seg.tone === "thinking" || seg.isThought) ? "thought" : "text",
-            content: seg.message,
-            message: seg.message,
-            tone: seg.tone,
-            delay: seg.delay,
-            meta: { isError: !!(seg.tone === "error" || seg.isError) }
+            content: seg.message || "",
+            tone: seg.tone || "neutral",
+            meta: {
+                isError: Boolean(seg.tone === "error" || seg.isError),
+                delay: seg.delay
+            }
         }));
 
         filteredSegments.forEach(seg => {
             if (seg.tone === "thinking" || seg.isThought) {
-                actualThoughts += seg.message + "\n";
+                actualThoughts += (seg.message || "") + "\n";
             } else {
-                responseText += seg.message + "\n";
+                responseText += (seg.message || "") + "\n";
             }
         });
 
-        if (actualThoughts.trim()) await sessionScope.addTurn("model", actualThoughts.trim(), true, [], null, null, swarmMetadata);
-        if (responseText.trim()) await sessionScope.addTurn("model", responseText.trim(), false, [], null, null, { ...(swarmMetadata || {}), isError: hasError });
+        if (actualThoughts.trim()) {
+            await sessionScope.addTurn("model", actualThoughts.trim(), true, [], null, null, swarmMetadata);
+        }
+        if (responseText.trim()) {
+            await sessionScope.addTurn("model", responseText.trim(), false, [], null, null, { ...(swarmMetadata || {}), isError: hasError });
+        }
 
         const totalTokens = result.usage?.total_tokens;
-        sendChatMessageToUI(standardSegments, { totalTokens }, sessionScope);
+        sendChatMessageToUI(standardEnvelopes, { totalTokens }, sessionScope);
 
         return {
             shouldStop: true,
-            lastSegments: standardSegments,
+            lastSegments: standardEnvelopes,
             lastUsageTokens: totalTokens
         };
     }
@@ -358,19 +403,29 @@ async function runToolCallingLoop({
 
     if (uiType === "swarm_step") {
         sendChatMessageToUI([
-            createSwarmStepSegment({
-                agentName: swarmMetadata?.agentName || agentConfig?.name,
-                agentKey: swarmMetadata?.agentKey,
-                isDone: true,
-                isStepDone: true
+            createEnvelope({
+                type: 'swarm_step',
+                content: '',
+                tone: 'neutral',
+                meta: {
+                    agentName: swarmMetadata?.agentName || agentConfig?.name,
+                    agentKey: swarmMetadata?.agentKey,
+                    isDone: true,
+                    isStepDone: true
+                }
             })
         ], {}, sessionScope);
     } else {
         sendChatMessageToUI([
-            createTextSegment({
-                isDone: true,
-                isFinal: true,
-                meta: { totalTokens }
+            createEnvelope({
+                type: 'text',
+                content: '',
+                tone: 'neutral',
+                meta: {
+                    isDone: true,
+                    isFinal: true,
+                    totalTokens
+                }
             })
         ], { totalTokens }, sessionScope);
     }

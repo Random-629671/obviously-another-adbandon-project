@@ -6,7 +6,7 @@ const fileManager = require('../../utils/core/fileMng.js');
 const globalState = require('../../utils/core/globalState.js');
 const { executeStructuredSwarm } = require('./structuredSwarm.js');
 const { executeUnstructuredSwarm } = require('./unstructuredSwarm.js');
-const { createTextSegment, createErrorSegment } = require('../core/orchestrator/segmentFactory.js');
+const { createEnvelope } = require('../../utils/core/contracts/envelopeContract.js');
 
 const flowPath = path.join(__dirname, '../../data/prompt/flow.json');
 
@@ -87,7 +87,16 @@ async function executeSwarm({
 
         const totalTokens = estimateSessionTokens(sessionScope.getTurns());
         sendChatMessageToUI([
-            createTextSegment({ isDone: true, isFinal: true, meta: { totalTokens } })
+            createEnvelope({
+                type: 'text',
+                content: '',
+                tone: 'neutral',
+                meta: {
+                    isDone: true,
+                    isFinal: true,
+                    totalTokens
+                }
+            })
         ], { totalTokens }, sessionScope);
 
     } catch (error) {
@@ -95,7 +104,16 @@ async function executeSwarm({
         const errorMsg = projectStringHandler.getString('swarmError', error.message);
         
         sendChatMessageToUI([
-            createErrorSegment({ message: errorMsg })
+            createEnvelope({
+                type: 'error',
+                content: errorMsg,
+                tone: 'serious',
+                meta: {
+                    isError: true,
+                    isDone: true,
+                    isFinal: true
+                }
+            })
         ], {}, sessionScope);
 
         if (isSessionActive()) {
@@ -104,7 +122,15 @@ async function executeSwarm({
     } finally {
         globalState.clearStreaming(runId);
         sendChatMessageToUI([
-            createTextSegment({ isDone: true, isFinal: true })
+            createEnvelope({
+                type: 'text',
+                content: '',
+                tone: 'neutral',
+                meta: {
+                    isDone: true,
+                    isFinal: true
+                }
+            })
         ], {}, sessionScope);
     }
 }
