@@ -1,3 +1,4 @@
+// @ts-check
 const { getEmotionIndex, getSystemInstruction } = require('./systemInstruction.js');
 const { 
     getProjectKnowledgeSync, 
@@ -18,8 +19,6 @@ const {
     getSwarmConsolidatorPrompt 
 } = require('./swarmPrompts.js');
 
-async function contextLoader(funcName, funcArgs) {}
-
 module.exports = {
     getSystemInstruction,
     getEmotionIndex,
@@ -32,6 +31,5 @@ module.exports = {
     getInitalMessagePrompt,
     getSwarmCoderPrompt,
     getSwarmReviewerPrompt,
-    getSwarmConsolidatorPrompt,
-    contextLoader
+    getSwarmConsolidatorPrompt
 };

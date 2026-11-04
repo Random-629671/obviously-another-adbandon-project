@@ -1,13 +1,20 @@
+// @ts-check
 const fileManager = require('../../utils/core/fileMng.js');
 const log = require('../../utils/core/logger.js');
 const projectConstantsHandler = require('../../utils/config/projectConstantsHandler.js');
 const projectStringHandler = require('../../utils/config/projectStringHandler.js');
 const mcpHandler = require('../core/mcpHandler.js');
+const { sanitizeAppConfig, validateAppConfig } = require('../../utils/core/contracts/configContract.js');
 const fs = require('fs-extra');
 const path = require('path');
 
+/** @type {Record<string, any>} */
 let state = {};
 
+/**
+ * Nạp trạng thái ban đầu của hệ thống, chuẩn hóa Fail-Fast tại gốc.
+ * @returns {Promise<void>}
+ */
 async function loadInitState() {
     log.info("Loading initial state...");
     
@@ -18,7 +25,10 @@ async function loadInitState() {
     state.interestData = await fileManager.readInterestData();
     state.notebook = await fileManager.readNotebook();
     state.example = await fileManager.readExample();
-    state.config = await fileManager.readConfig();
+
+    const rawConfig = await fileManager.readConfig();
+    state.config = sanitizeAppConfig(rawConfig);
+    validateAppConfig(state.config);
 
     // Đồng bộ cấu hình ban đầu sang MCP Proxy và gắn hook reload notebook
     mcpHandler.syncConfig(state.config).catch(err => {
@@ -45,9 +55,14 @@ async function loadInitState() {
         }
     }
     
-    log.info("Initial state loaded.");
+    log.info("Initial state loaded successfully.");
 }
 
+/**
+ * Tải lại động một phân vùng trạng thái theo khóa.
+ * @param {string} key
+ * @returns {Promise<void>}
+ */
 async function reloadState(key) {
     log.info(`Reloading state '${key}'...`);
     switch (key) {
@@ -80,12 +95,15 @@ async function reloadState(key) {
         case 'example':
             state.example = await fileManager.readExample();
             break;
-        case 'config':
-            state.config = await fileManager.readConfig();
+        case 'config': {
+            const rawConfig = await fileManager.readConfig();
+            state.config = sanitizeAppConfig(rawConfig);
+            validateAppConfig(state.config);
             mcpHandler.syncConfig(state.config).catch(err => {
                 log.warn("[stateManager] Failed to sync updated config to MCP Proxy:", err.message);
             });
             break;
+        }
         case 'constants':
             await projectConstantsHandler.loadConstants();
             break;

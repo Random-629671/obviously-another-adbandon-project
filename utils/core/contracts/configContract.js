@@ -1,3 +1,4 @@
+// @ts-check
 const { ContractViolationError } = require('./contractError');
 
 const DEFAULT_PROJECT_CONSTANTS = Object.freeze({
@@ -77,7 +78,7 @@ const DEFAULT_APP_CONFIG = Object.freeze({
 });
 
 /**
- * Kiểm tra tính hợp lệ của AppConfig.
+ * Kiểm tra tính hợp lệ của AppConfig (Fail-Fast).
  * @param {any} config
  * @returns {Record<string, any>}
  */
