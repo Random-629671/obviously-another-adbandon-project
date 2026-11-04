@@ -121,7 +121,7 @@ function launchApplication({ proxyProcess, speechProcess, appEnv }) {
             throw new Error(`Electron binary missing at: ${ELECTRON_PATH}. Re-run npm install.`);
         }
 
-        const app = spawn(ELECTRON_PATH, ['.'], { 
+        const app = spawn(ELECTRON_PATH, ['.', '--remote-debugging-port=16161'], { 
             stdio: 'inherit', 
             cwd: ROOT_DIR, 
             env: appEnv, 

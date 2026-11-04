@@ -28,10 +28,12 @@ function handleBotError(rawMessage, meta) {
     setStreamingState(false);
 
     if (chatState.wrappingbubble) {
+        // @ts-ignore
         chatState.wrappingbubble.remove();
         chatState.wrappingbubble = null;
     }
     if (chatState.streamingBubble) {
+        // @ts-ignore
         chatState.streamingBubble.remove();
         chatState.streamingBubble = null;
     }
@@ -62,6 +64,7 @@ function handlePlaceholderIndicator() {
             meta: { isPlaceholder: true, sender: 'bot' }
         });
         if (chatState.wrappingbubble) {
+            // @ts-ignore
             chatState.wrappingbubble.dataset.isPlaceholder = "true";
         }
     }
@@ -85,6 +88,7 @@ function handleStreamingChunks(chunks) {
  * @param {Array<any>} segments
  */
 function enqueueSegmentBatch(segments) {
+    // @ts-ignore
     chatState.responseQueue.push(segments);
 
     if (!chatState.isProcessingQueue) {
@@ -108,7 +112,9 @@ function enqueueSegmentBatch(segments) {
 }
 
 export async function initChat() {
+    // @ts-ignore
     UIElements.recordButton = /** @type {HTMLElement|null} */ (document.getElementById('record-button'));
+    // @ts-ignore
     UIElements.stopRecordButton = /** @type {HTMLElement|null} */ (document.getElementById('stop-record-button'));
 
     setupInputListeners();
@@ -139,7 +145,7 @@ export async function initChat() {
     }
 
     // Lắng nghe sự kiện truyền phát thời gian thực từ Main Process gửi về Renderer
-    window.electronAPI.onBotResponse(({ type, message, meta }) => {
+    window.electronAPI.onBotResponse(({ type, message, meta = {} }) => {
         const activeFilename = appContext.getActiveFilename();
 
         if (type === 'error') {
@@ -147,7 +153,9 @@ export async function initChat() {
             return;
         }
 
-        if (type !== 'bot') {
+        // Chấp nhận type 'bot', 'text', hoặc khi meta.sender là 'bot'
+        const isBotTarget = type === 'bot' || type === 'text' || meta?.sender === 'bot';
+        if (!isBotTarget) {
             return;
         }
 
@@ -155,14 +163,33 @@ export async function initChat() {
             return;
         }
 
-        if (typeof message === 'string' && message === '...') {
+        // Nhận diện placeholder indicator
+        const isPlaceholder = (typeof message === 'string' && message === '...') || Boolean(meta?.isPlaceholder);
+        if (isPlaceholder) {
             handlePlaceholderIndicator();
             return;
         }
 
+        // Nhận diện kết thúc luồng hoặc cờ isDone / isFinal
+        const hasDoneFlag = Boolean(meta?.isDone || meta?.isFinal || (typeof message === 'object' && message !== null && (message.isDone || message.isFinal || message.meta?.isDone || message.meta?.isFinal)));
         const isStreamChunkBatch = Array.isArray(message) && message.length > 0 && Boolean(message[0]?.isChunk || message[0]?.meta?.isChunk);
+        const isSingleStreamChunk = typeof message === 'object' && message !== null && Boolean(message.isChunk || message.meta?.isChunk);
+
         if (isStreamChunkBatch) {
             handleStreamingChunks(message);
+            return;
+        }
+
+        if (isSingleStreamChunk || hasDoneFlag) {
+            const chunkPayload = (typeof message === 'object' && message !== null)
+                ? { ...message, meta: { ...(message.meta || {}), ...(meta || {}) } }
+                : {
+                    id: `chunk_${Date.now()}`,
+                    type: 'text',
+                    content: typeof message === 'string' ? message : '',
+                    meta: { ...meta, sender: 'bot' }
+                };
+            handleStreamingChunk(chunkPayload);
             return;
         }
 
@@ -173,7 +200,7 @@ export async function initChat() {
                 type: 'text',
                 content: message,
                 tone: 'neutral',
-                meta: { sender: 'bot' }
+                meta: { sender: 'bot', ...meta }
             }]
             : (Array.isArray(message) ? message : [message]);
 

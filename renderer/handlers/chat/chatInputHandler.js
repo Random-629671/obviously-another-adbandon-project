@@ -46,7 +46,17 @@ export async function handleSend(source = 'chat') {
             });
 
             const userTurnIdx = appContext.getNextTurnIndex();
-            addChatMessage('user', message, null, "", userTurnIdx, attachmentsForUI);
+            addChatMessage({
+                id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                type: 'text',
+                content: message,
+                tone: 'neutral',
+                meta: {
+                    sender: 'user',
+                    turnIndex: userTurnIdx,
+                    attachments: attachmentsForUI || []
+                }
+            });
 
             const attachmentsForPayload = chatState.attachedFiles.map(file => {
                 let filePath = file.path;
@@ -103,7 +113,16 @@ export async function handleSend(source = 'chat') {
         } catch (err) {
             console.error("Error sending message:", err);
             setStreamingState(false);
-            addChatMessage('bot', `[ERROR] ${err.message || err}`);
+            addChatMessage({
+                id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                type: 'error',
+                content: `[ERROR] ${err.message || err}`,
+                tone: 'serious',
+                meta: {
+                    sender: 'bot',
+                    isError: true
+                }
+            });
         }
     }
 }

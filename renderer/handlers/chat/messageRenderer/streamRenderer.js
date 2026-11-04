@@ -168,6 +168,13 @@ export function handleStreamingChunk(envelope) {
             const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
             const thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
 
+            // Gỡ bỏ con trỏ gõ máy nếu có
+            const typingCursor = chatState.streamingBubble.querySelector('.typing-cursor');
+            if (typingCursor) {
+                typingCursor.classList.remove('typing-cursor');
+            }
+            chatState.streamingBubble.classList.remove('typing-cursor');
+
             if (activeMsgText) {
                 const finalContent = chatState.streamingBubble._accumulatedText || "";
                 const hasThoughtsContent = chatState.streamingBubble._accumulatedThoughts && chatState.streamingBubble._accumulatedThoughts.trim().length > 0;
@@ -207,7 +214,11 @@ export function handleStreamingChunk(envelope) {
                 }
             }
         }
+
+        // Bẫy phòng vệ reset triệt để trạng thái bubble bộ đệm
         chatState.streamingBubble = null;
+        chatState.wrappingbubble = null;
+
         if (isFinal) {
             setStreamingState(false);
         }
