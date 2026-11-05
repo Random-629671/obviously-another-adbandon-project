@@ -11,6 +11,56 @@ const sectionFiles = {
     notebook: 'notebook.json'
 };
 
+function showConfigNotification(message, type = 'info', duration = 4000) {
+    let toast = document.getElementById('config-toast-notification');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'config-toast-notification';
+        toast.style.cssText = `
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 12px 20px;
+            border-radius: 6px;
+            font-size: 13px;
+            font-weight: 500;
+            z-index: 10000;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+            transition: opacity 0.3s ease, transform 0.3s ease;
+            max-width: 420px;
+            word-break: break-word;
+            pointer-events: auto;
+        `;
+        document.body.appendChild(toast);
+    }
+
+    if (type === 'error') {
+        toast.style.backgroundColor = '#b71c1c';
+        toast.style.color = '#ffffff';
+        toast.style.border = '1px solid #ef5350';
+        toast.innerHTML = `⚠️ ${message}`;
+    } else if (type === 'success') {
+        toast.style.backgroundColor = '#1b5e20';
+        toast.style.color = '#ffffff';
+        toast.style.border = '1px solid #66bb6a';
+        toast.innerHTML = `✓ ${message}`;
+    } else {
+        toast.style.backgroundColor = '#0d47a1';
+        toast.style.color = '#ffffff';
+        toast.style.border = '1px solid #42a5f5';
+        toast.innerHTML = message;
+    }
+
+    toast.style.opacity = '1';
+    toast.style.transform = 'translateY(0)';
+
+    clearTimeout(toast.hideTimeout);
+    toast.hideTimeout = setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(-10px)';
+    }, duration);
+}
+
 async function loadActiveSection() {
     const container = document.getElementById('config-view');
     if (!container) return;
@@ -112,7 +162,15 @@ async function saveChanges() {
 
         const sysConfig = (await window.electronAPI.getConfigFile('config.json')) || {};
         sysConfig.activePersona = selectedPersonaPath;
-        await window.electronAPI.saveConfigFile({ filename: 'config.json', data: sysConfig });
+        const resConfig = await window.electronAPI.saveConfigFile({ filename: 'config.json', data: sysConfig });
+
+        if (!resConfig.success) {
+            showConfigNotification(`Lỗi cập nhật cấu hình active persona: ${resConfig.error || 'Thao tác bị từ chối'}`, 'error');
+            saveBtn.textContent = 'Save Failed (Reverted)';
+            await loadActiveSection();
+            setTimeout(() => { saveBtn.textContent = 'Save Changes'; }, 2000);
+            return;
+        }
 
         if (selectedPersonaPath !== 'none') {
             const inputs = document.querySelectorAll('#persona-editor-fields .config-value-input');
@@ -133,9 +191,17 @@ async function saveChanges() {
                 setNestedValue(freshPersonaData, fieldsPath, value);
             });
 
-            const res = await window.electronAPI.saveConfigFile({ filename: selectedPersonaPath, data: freshPersonaData });
-            saveBtn.textContent = res.success ? 'Saved!' : 'Save Failed!';
+            const resPersona = await window.electronAPI.saveConfigFile({ filename: selectedPersonaPath, data: freshPersonaData });
+            if (resPersona.success) {
+                showConfigNotification(`Đã lưu tệp persona '${selectedPersonaPath}' thành công!`, 'success');
+                saveBtn.textContent = 'Saved!';
+            } else {
+                showConfigNotification(`Lưu tệp persona thất bại: ${resPersona.error || 'Lỗi không xác định'}`, 'error');
+                saveBtn.textContent = 'Save Failed (Reverted)';
+                await loadActiveSection();
+            }
         } else {
+            showConfigNotification('Đã lưu chế độ No Persona vào config.json thành công!', 'success');
             saveBtn.textContent = 'Saved Path!';
         }
     } else {
@@ -158,7 +224,14 @@ async function saveChanges() {
         });
 
         const result = await window.electronAPI.saveConfigFile({ filename, data: freshData });
-        saveBtn.textContent = result.success ? 'Saved!' : 'Save Failed!';
+        if (result.success) {
+            showConfigNotification(`Đã lưu cấu hình '${filename}' thành công!`, 'success');
+            saveBtn.textContent = 'Saved!';
+        } else {
+            showConfigNotification(`Lưu cấu hình '${filename}' thất bại: ${result.error || 'Lỗi không xác định'}`, 'error');
+            saveBtn.textContent = 'Save Failed (Reverted)';
+            await loadActiveSection();
+        }
     }
 
     setTimeout(() => { saveBtn.textContent = 'Save Changes'; }, 2000);

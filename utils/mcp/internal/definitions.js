@@ -46,6 +46,26 @@ const toolDefinitions = [
     serverId: INTERNAL_SERVER_ID
   },
   {
+    name: 'read_file',
+    enabled: true,
+    description: "Alias for read_workspace_file. Reads the content of a file within the active workspace directory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        relative_path: {
+          type: "string",
+          description: "The path of the file relative to the active workspace directory."
+        },
+        path: {
+          type: "string",
+          description: "Alternative path key for relative_path."
+        }
+      }
+    },
+    serverName: INTERNAL_SERVER_NAME,
+    serverId: INTERNAL_SERVER_ID
+  },
+  {
     name: 'write_workspace_file',
     enabled: true,
     description: "Writes content to a file in the active workspace directory. Creates parent directories if they don't exist.",
@@ -62,6 +82,27 @@ const toolDefinitions = [
         }
       },
       required: ["relative_path", "content"]
+    },
+    serverName: INTERNAL_SERVER_NAME,
+    serverId: INTERNAL_SERVER_ID
+  },
+  {
+    name: 'write_file',
+    enabled: true,
+    description: "Alias for write_workspace_file. Writes content to a file in the active workspace directory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        relative_path: {
+          type: "string",
+          description: "The path of the file relative to the active workspace directory."
+        },
+        content: {
+          type: "string",
+          description: "The complete content to write to the file."
+        }
+      },
+      required: ["content"]
     },
     serverName: INTERNAL_SERVER_NAME,
     serverId: INTERNAL_SERVER_ID
@@ -92,9 +133,51 @@ const toolDefinitions = [
     serverId: INTERNAL_SERVER_ID
   },
   {
+    name: 'patch_file',
+    enabled: true,
+    description: "Alias for patch_workspace_file. Searches for a specific block of code in a workspace file and replaces it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        relative_path: {
+          type: "string",
+          description: "The path of the file relative to the active workspace directory."
+        },
+        search_block: {
+          type: "string",
+          description: "The precise text block to find in the file."
+        },
+        replace_block: {
+          type: "string",
+          description: "The new text block to insert instead."
+        }
+      },
+      required: ["search_block", "replace_block"]
+    },
+    serverName: INTERNAL_SERVER_NAME,
+    serverId: INTERNAL_SERVER_ID
+  },
+  {
     name: 'grep_workspace_search',
     enabled: true,
     description: "Performs recursive search for a regex pattern or text across files in the active workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: {
+          type: "string",
+          description: "The plain text string or regex pattern to search for."
+        }
+      },
+      required: ["pattern"]
+    },
+    serverName: INTERNAL_SERVER_NAME,
+    serverId: INTERNAL_SERVER_ID
+  },
+  {
+    name: 'grep_search',
+    enabled: true,
+    description: "Alias for grep_workspace_search. Searches for a regex pattern or text across files in active workspace.",
     inputSchema: {
       type: "object",
       properties: {

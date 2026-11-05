@@ -8,16 +8,41 @@ const projectStringHandler = require('../../../../utils/config/projectStringHand
 const stateManager = require('../../../session/stateManager.js');
 const mcpHandler = require('../../mcpHandler.js');
 const chatbotService = require('../../serviceHandler.js');
+const configStore = require('../../../../utils/core/storage/configStore.js');
 const { writeJsonSafely } = require('../../../../utils/core/storage/jsonSafe.js');
 
-const ROOT_DIR_PATH = path.resolve(__dirname, '../../../../');
-const DATA_DIR_PATH = path.resolve(ROOT_DIR_PATH, 'data');
+const ROOT_DIR_PATH = configStore.ROOT_PATH;
+const DATA_DIR_PATH = configStore.DATA_PATH;
 
 function isPathInside(childPath, parentPath) {
     const resolvedChild = path.resolve(childPath);
     const resolvedParent = path.resolve(parentPath);
     const parentWithSlash = resolvedParent.endsWith(path.sep) ? resolvedParent : resolvedParent + path.sep;
     return resolvedChild === resolvedParent || resolvedChild.startsWith(parentWithSlash);
+}
+
+const WHITELIST_STATIC_CONFIG_PATHS = new Set([
+    path.resolve(configStore.CONFIG_PATH),
+    path.resolve(configStore.MODEL_PARAMS_PATH),
+    path.resolve(configStore.PROJECT_CONSTANTS_PATH),
+    path.resolve(configStore.NOTEBOOK_PATH)
+]);
+
+function isAllowedConfigPath(targetPath) {
+    const resolved = path.resolve(targetPath);
+
+    if (WHITELIST_STATIC_CONFIG_PATHS.has(resolved)) {
+        return true;
+    }
+
+    const allowedPromptDir = path.resolve(DATA_DIR_PATH, 'prompt');
+    const allowedUnusedDir = path.resolve(DATA_DIR_PATH, 'unused');
+
+    if (isPathInside(resolved, allowedPromptDir) || isPathInside(resolved, allowedUnusedDir)) {
+        return true;
+    }
+
+    return false;
 }
 
 function registerConfigIpc() {
@@ -44,107 +69,92 @@ function registerConfigIpc() {
     ipcMain.handle('get-config-file', async (event, filename) => {
         log.debug(`IPC invoke 'get-config-file' for: ${filename}`);
         if (!filename || typeof filename !== 'string') {
-            throw new Error('Invalid filename');
+            throw new Error('Invalid filename: Must be a non-empty string.');
         }
 
-        const basename = path.basename(filename);
+        const targetPath = configStore.resolveConfigFilePath(filename);
 
-        if (basename === 'projectConstants.json') {
-            const targetPath = path.resolve(ROOT_DIR_PATH, 'data/projectConstants.json');
+        if (!isAllowedConfigPath(targetPath)) {
+            log.alert(`[configIpc] Blocked attempt to read unwhitelisted configuration path: ${targetPath}`);
+            throw new Error('Access denied: Path is not in the configuration whitelist.');
+        }
+
+        if (await fs.pathExists(targetPath)) {
             return fs.readJson(targetPath);
-        } else if (basename === 'notebook.json') {
-            const targetPath = path.resolve(ROOT_DIR_PATH, 'data/prompt/notebook.json');
-            return fs.readJson(targetPath);
         }
-
-        const resolvedPath = path.resolve(ROOT_DIR_PATH, filename);
-        if (!isPathInside(resolvedPath, ROOT_DIR_PATH)) {
-            throw new Error('Access denied: Path traversal detected.');
-        }
-
-        const allowedPromptDir = path.resolve(DATA_DIR_PATH, 'prompt');
-        const allowedUnusedDir = path.resolve(DATA_DIR_PATH, 'unused');
-
-        if (isPathInside(resolvedPath, allowedPromptDir) || isPathInside(resolvedPath, allowedUnusedDir)) {
-            if (await fs.pathExists(resolvedPath)) {
-                return fs.readJson(resolvedPath);
-            }
-            return null;
-        }
-
-        return fileManager.readConfigFile(basename);
+        return null;
     });
 
-    ipcMain.handle('save-config-file', async (event, { filename, data }) => {
+    ipcMain.handle('save-config-file', async (event, payload) => {
+        const filename = typeof payload === 'object' && payload !== null ? payload.filename : null;
+        const data = typeof payload === 'object' && payload !== null ? payload.data : null;
+
         log.debug(`IPC invoke 'save-config-file' for: ${filename}`);
         if (!filename || typeof filename !== 'string') {
-            return { success: false, error: 'Invalid filename' };
+            return { success: false, error: 'Invalid filename: Must be a non-empty string.' };
+        }
+
+        let targetPath;
+        try {
+            targetPath = configStore.resolveConfigFilePath(filename);
+        } catch (resolveErr) {
+            return { success: false, error: resolveErr.message };
+        }
+
+        if (!isAllowedConfigPath(targetPath)) {
+            log.alert(`[configIpc] Blocked attempt to write unwhitelisted configuration path: ${targetPath}`);
+            return { success: false, error: `Access denied: Target path '${filename}' is not in the configuration whitelist.` };
         }
 
         let result = { success: false };
-        const basename = path.basename(filename);
-
-        if (basename === 'projectConstants.json') {
-            const targetPath = path.resolve(ROOT_DIR_PATH, 'data/projectConstants.json');
-            try {
-                result = await writeJsonSafely(targetPath, data);
-                if (result.success) {
-                    await stateManager.reloadState('constants');
-                }
-            } catch (err) {
-                log.alert("Failed to write custom projectConstants", err);
-            }
-        } else if (basename === 'notebook.json') {
-            const targetPath = path.resolve(ROOT_DIR_PATH, 'data/prompt/notebook.json');
-            try {
-                result = await writeJsonSafely(targetPath, data);
-                if (result.success) {
-                    await stateManager.reloadState('notebook');
-                }
-            } catch (err) {
-                log.alert("Failed to write custom notebook", err);
-            }
-        } else {
-            const resolvedPath = path.resolve(ROOT_DIR_PATH, filename);
-            if (!isPathInside(resolvedPath, DATA_DIR_PATH)) {
-                log.alert(`Blocked attempt to write outside data directory: ${resolvedPath}`);
-                return { success: false, error: 'Access denied: Invalid file path.' };
-            }
-
-            const allowedPromptDir = path.resolve(DATA_DIR_PATH, 'prompt');
-            const allowedUnusedDir = path.resolve(DATA_DIR_PATH, 'unused');
-
-            if (isPathInside(resolvedPath, allowedPromptDir) || isPathInside(resolvedPath, allowedUnusedDir)) {
-                try {
-                    result = await writeJsonSafely(resolvedPath, data);
-                    if (result.success) {
-                        await stateManager.reloadState('persona');
-                    }
-                } catch (err) {
-                    log.alert(`Failed to write custom persona file at ${resolvedPath}`, err);
-                }
-            } else {
-                result = await fileManager.writeConfigFile(basename, data);
-            }
+        try {
+            result = await writeJsonSafely(targetPath, data);
+        } catch (writeErr) {
+            log.alert(`[configIpc] Failed to write file safely to ${targetPath}:`, writeErr);
+            return { success: false, error: writeErr.message };
         }
-        
-        if (basename === 'config.json') {
-            try {
+
+        if (!result.success) {
+            return result;
+        }
+
+        const basename = path.basename(targetPath);
+
+        try {
+            if (basename === 'config.json') {
                 await stateManager.reloadState('config');
-                const state = stateManager.getState();
                 await stateManager.reloadState('persona');
+                const state = stateManager.getState();
 
                 const api = chatbotService.getApi();
                 if (api && typeof api.init === 'function') {
                     const activeTools = mcpHandler.getTools();
                     await api.init(state.config, state, activeTools);
-                    log.info(`[IPC Dispatcher] Re-initialized API provider and active persona.`);
+                    log.info(`[configIpc] Re-initialized API provider and active persona on config save.`);
                 }
-            } catch (e) {
-                log.warn("[IPC Dispatcher] Error re-initializing API tools on config save:", e);
+            } else if (basename === 'model_param.json') {
+                try {
+                    const modelParamsHandler = require('../../../../utils/config/modelParamsHandler.js');
+                    modelParamsHandler.invalidateCache();
+                } catch (e) {
+                    log.warn("[configIpc] Failed to invalidate modelParamsHandler cache:", e);
+                }
+                try {
+                    await stateManager.reloadState('model_param');
+                } catch (e) {
+                    log.debug("[configIpc] reloadState('model_param') skipped or not registered.");
+                }
+            } else if (basename === 'projectConstants.json') {
+                await stateManager.reloadState('constants');
+            } else if (basename === 'notebook.json') {
+                await stateManager.reloadState('notebook');
+            } else {
+                await stateManager.reloadState('persona');
             }
+        } catch (reloadErr) {
+            log.warn(`[configIpc] Warning: Error reloading state for '${basename}':`, reloadErr);
         }
-        
+
         return result;
     });
 
@@ -153,7 +163,7 @@ function registerConfigIpc() {
         const promptDir = path.resolve(DATA_DIR_PATH, 'prompt');
         const personasDir = path.join(promptDir, 'personas');
         const unusedDir = path.resolve(DATA_DIR_PATH, 'unused');
-        
+
         const files = [];
 
         if (await fs.pathExists(personasDir)) {

@@ -4,9 +4,12 @@ const log = require('../logger.js');
 const { readJsonSafely, writeJsonSafely } = require('./jsonSafe.js');
 const { PROMPT_PATH } = require('./memoryStore.js');
 
-const DATA_PATH = path.join(__dirname, '../../../data');
+const ROOT_PATH = path.resolve(__dirname, '../../../');
+const DATA_PATH = path.join(ROOT_PATH, 'data');
 const MODEL_PARAMS_PATH = path.join(DATA_PATH, 'model_param.json');
-const CONFIG_PATH = path.join(__dirname, '../../../config.json');
+const CONFIG_PATH = path.join(ROOT_PATH, 'config.json');
+const PROJECT_CONSTANTS_PATH = path.join(DATA_PATH, 'projectConstants.json');
+const NOTEBOOK_PATH = path.join(DATA_PATH, 'prompt/notebook.json');
 
 async function getConfigFiles() {
     await fs.ensureDir(PROMPT_PATH);
@@ -14,9 +17,35 @@ async function getConfigFiles() {
 }
 
 function resolveConfigFilePath(filename) {
-    if (filename === 'config.json') return CONFIG_PATH;
-    if (filename === 'model_param.json') return MODEL_PARAMS_PATH;
-    return path.join(PROMPT_PATH, filename);
+    if (!filename || typeof filename !== 'string') {
+        throw new Error('resolveConfigFilePath: filename must be a non-empty string');
+    }
+
+    const trimmed = filename.trim();
+    const basename = path.basename(trimmed);
+
+    if (trimmed === 'config.json' || basename === 'config.json') {
+        return CONFIG_PATH;
+    }
+    if (trimmed === 'model_param.json' || basename === 'model_param.json') {
+        return MODEL_PARAMS_PATH;
+    }
+    if (trimmed === 'projectConstants.json' || basename === 'projectConstants.json') {
+        return PROJECT_CONSTANTS_PATH;
+    }
+    if (trimmed === 'notebook.json' || basename === 'notebook.json') {
+        return NOTEBOOK_PATH;
+    }
+
+    if (trimmed.startsWith('data/') || trimmed.startsWith('data\\')) {
+        return path.resolve(ROOT_PATH, trimmed);
+    }
+
+    if (path.isAbsolute(trimmed)) {
+        return trimmed;
+    }
+
+    return path.join(PROMPT_PATH, trimmed);
 }
 
 async function readConfigFile(filename) {
@@ -29,7 +58,6 @@ async function writeConfigFile(filenameOrPayload, maybeData) {
     let filename = filenameOrPayload;
     let data = maybeData;
 
-    // Hỗ trợ cả 2 chuẩn gọi: writeConfigFile('config.json', data) hoặc writeConfigFile({ filename: 'config.json', data })
     if (typeof filenameOrPayload === 'object' && filenameOrPayload !== null) {
         filename = filenameOrPayload.filename;
         data = filenameOrPayload.data;
@@ -37,11 +65,11 @@ async function writeConfigFile(filenameOrPayload, maybeData) {
 
     log.debug(`writeConfigFile updating: ${filename}`);
     const filePath = resolveConfigFilePath(filename);
-    
+
     const result = await writeJsonSafely(filePath, data);
     if (result.success) {
         log.info(`Configuration updated: ${filename}`);
-        if (filename === 'model_param.json') {
+        if (filename === 'model_param.json' || path.basename(filename) === 'model_param.json') {
             try {
                 const modelParamsHandler = require('../../config/modelParamsHandler.js');
                 modelParamsHandler.invalidateCache();
@@ -66,11 +94,16 @@ async function readFile(p, enc = 'utf8') {
 }
 
 module.exports = {
+    ROOT_PATH,
+    DATA_PATH,
     CONFIG_PATH,
     MODEL_PARAMS_PATH,
+    PROJECT_CONSTANTS_PATH,
+    NOTEBOOK_PATH,
     getConfigFiles,
     readConfigFile,
     writeConfigFile,
     readConfig,
-    readFile
+    readFile,
+    resolveConfigFilePath
 };

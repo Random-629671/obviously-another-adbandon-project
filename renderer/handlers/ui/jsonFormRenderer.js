@@ -57,7 +57,31 @@ export function renderJsonForm(obj, container, options = {}) {
             keyLabel.textContent = formatLabel(key);
 
             let input;
-            if (Array.isArray(val)) {
+            const lowerKey = key.toLowerCase();
+
+            if (lowerKey === 'reasoning_effort') {
+                input = document.createElement('select');
+                const effortOptions = ['low', 'medium', 'high'];
+                const currentEffort = String(val !== undefined && val !== null ? val : '').toLowerCase();
+
+                if (!effortOptions.includes(currentEffort)) {
+                    const defaultOpt = document.createElement('option');
+                    defaultOpt.value = val !== undefined && val !== null ? val : '';
+                    defaultOpt.textContent = val ? `Current (${val})` : '-- select reasoning --';
+                    defaultOpt.selected = true;
+                    input.appendChild(defaultOpt);
+                }
+
+                effortOptions.forEach(effort => {
+                    const opt = document.createElement('option');
+                    opt.value = effort;
+                    opt.textContent = effort;
+                    if (currentEffort === effort) {
+                        opt.selected = true;
+                    }
+                    input.appendChild(opt);
+                });
+            } else if (Array.isArray(val)) {
                 input = document.createElement('textarea');
                 input.value = JSON.stringify(val, null, 2);
                 input.rows = 3;
@@ -68,8 +92,30 @@ export function renderJsonForm(obj, container, options = {}) {
             } else if (typeof val === 'number') {
                 input = document.createElement('input');
                 input.type = 'number';
-                input.step = typeof numberStep === 'function' ? numberStep(key) : numberStep;
                 input.value = val;
+
+                if (lowerKey.includes('temp') || lowerKey === 'temperature') {
+                    input.min = '0';
+                    input.max = '2.0';
+                    input.step = '0.05';
+                } else if (lowerKey === 'top_p') {
+                    input.min = '0';
+                    input.max = '1.0';
+                    input.step = '0.01';
+                } else if (lowerKey === 'top_k') {
+                    input.min = '0';
+                    input.step = '1';
+                } else if (lowerKey.includes('max_tokens') || lowerKey.includes('max_output_tokens')) {
+                    input.min = '1';
+                    input.max = '131072';
+                    input.step = '1';
+                } else if (lowerKey.includes('penalty')) {
+                    input.min = '-2.0';
+                    input.max = '2.0';
+                    input.step = '0.05';
+                } else {
+                    input.step = typeof numberStep === 'function' ? numberStep(key) : numberStep;
+                }
             } else {
                 input = document.createElement('input');
                 input.type = 'text';

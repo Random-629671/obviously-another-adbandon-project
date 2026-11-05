@@ -1,7 +1,17 @@
 const log = require('../../../utils/core/logger.js');
 const mcpHandler = require('../mcpHandler.js');
+const mcpInternalTools = require('../../../utils/mcp/mcpInternalTools.js');
 const projectStringHandler = require('../../../utils/config/projectStringHandler.js');
 const { createEnvelope } = require('../../../utils/core/contracts/envelopeContract.js');
+
+const CODING_WRITE_TOOLS = new Set([
+    'write_workspace_file',
+    'write_file',
+    'toolWriteFile',
+    'patch_workspace_file',
+    'patch_file',
+    'toolPatchFile'
+]);
 
 /**
  * Thực thi một công cụ đơn lẻ, phòng vệ lỗi lặp vô hạn và ghi nhật ký đồng bộ lên UI/Lịch sử qua ChatEnvelope.
@@ -28,7 +38,7 @@ async function executeSingleTool({
     if (previousCall && previousCall.isError) {
         log.warn(`[ToolExecutor] Phát hiện bẫy lặp vô hạn với công cụ '${toolName}' và cùng tham số. Đang dừng vòng lặp.`);
         const warningMsg = projectStringHandler.getString('safeguardLoopDetected', toolName);
-        
+
         sendChatMessageToUI([
             createEnvelope({
                 type: 'error',
@@ -76,8 +86,32 @@ async function executeSingleTool({
     let isError = false;
 
     try {
-        const mcpRes = await mcpHandler.executeTool(toolName, args);
-        
+        let mcpRes;
+
+        // Ưu tiên định tuyến trực tiếp qua mcpInternalTools nếu là công cụ cục bộ/workspace
+        if (mcpInternalTools && typeof mcpInternalTools.hasTool === 'function' && mcpInternalTools.hasTool(toolName)) {
+            mcpRes = await mcpInternalTools.executeTool(toolName, args);
+        } else {
+            try {
+                mcpRes = await mcpHandler.executeTool(toolName, args);
+            } catch (handlerErr) {
+                if (mcpInternalTools && typeof mcpInternalTools.executeTool === 'function') {
+                    mcpRes = await mcpInternalTools.executeTool(toolName, args);
+                } else {
+                    throw handlerErr;
+                }
+            }
+        }
+
+        // Bẫy fallback: nếu mcpHandler báo lỗi không tìm thấy công cụ, thử giải quyết qua mcpInternalTools
+        if (mcpRes && mcpRes.isError && mcpInternalTools && typeof mcpInternalTools.hasTool === 'function' && mcpInternalTools.hasTool(toolName)) {
+            const hasNotFoundText = mcpRes.content && mcpRes.content.some(c => (c.text || '').toLowerCase().includes('not found') || (c.text || '').toLowerCase().includes('disabled'));
+            if (hasNotFoundText) {
+                log.info(`[ToolExecutor] Đang chuyển tiếp fallback công cụ '${toolName}' qua mcpInternalTools.`);
+                mcpRes = await mcpInternalTools.executeTool(toolName, args);
+            }
+        }
+
         if (mcpRes && mcpRes.isError) {
             isError = true;
         }
@@ -90,6 +124,16 @@ async function executeSingleTool({
 
         if (isError) {
             log.warn(`[ToolExecutor] Công cụ '${toolName}' trả về phản hồi lỗi:`, toolResultStr);
+        } else if (CODING_WRITE_TOOLS.has(toolName)) {
+            // Kích hoạt postAgentWriteHook tự động tạo điểm commit Git sau khi ghi/vá file
+            try {
+                const codingManager = require('../../coding/codingManager.js');
+                if (codingManager && typeof codingManager.postAgentWriteHook === 'function') {
+                    await codingManager.postAgentWriteHook(toolName, args);
+                }
+            } catch (hookErr) {
+                log.warn(`[ToolExecutor] Lỗi trong postAgentWriteHook sau khi chạy '${toolName}':`, hookErr);
+            }
         }
     } catch (err) {
         log.alert(`[ToolExecutor] Ngoại lệ khi thực thi công cụ '${toolName}':`, err);
