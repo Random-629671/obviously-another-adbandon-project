@@ -140,6 +140,7 @@ async function readHistorySession(filenameOrId) {
                     filePath = path.join(HISTORY_SESSION_PATH, filenameOrId);
                 }
             } catch (e) {
+                log.warn(`[sessionStore] Could not search directory for ${filenameOrId}, using fallback path:`, e.message);
                 filePath = path.join(HISTORY_SESSION_PATH, filenameOrId);
             }
         }

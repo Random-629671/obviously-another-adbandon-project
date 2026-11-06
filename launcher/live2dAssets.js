@@ -29,6 +29,46 @@ function downloadFile(url, destPath) {
     });
 }
 
+async function ensureLive2dModelAssets() {
+    const live2dDir = path.join(ROOT_DIR, 'data', 'live2d');
+    const modelJsonPath = path.join(live2dDir, 'model.json');
+
+    try {
+        if (!fs.existsSync(live2dDir)) {
+            fs.mkdirSync(live2dDir, { recursive: true });
+        }
+
+        if (!fs.existsSync(modelJsonPath)) {
+            console.log('[Live2D] data/live2d/model.json chưa tồn tại. Đang kiểm tra asset dự phòng...');
+            const bundledModelDir = path.join(ROOT_DIR, 'assets', 'live2d');
+            const bundledModelJson = path.join(bundledModelDir, 'model.json');
+
+            if (fs.existsSync(bundledModelJson)) {
+                fs.cpSync(bundledModelDir, live2dDir, { recursive: true });
+                console.log('[Live2D] Đã sao chép bộ model mặc định từ assets vào data/live2d/.');
+            } else {
+                const defaultModelManifest = {
+                    version: "Sample 1.0.0",
+                    model: "model.moc",
+                    textures: [],
+                    layout: {
+                        center_x: 0,
+                        center_y: 0,
+                        width: 2.0
+                    },
+                    hit_areas: [],
+                    expressions: [],
+                    motions: {}
+                };
+                fs.writeFileSync(modelJsonPath, JSON.stringify(defaultModelManifest, null, 2), 'utf8');
+                console.log('[Live2D] Đã khởi tạo tệp data/live2d/model.json cơ sở cho chế độ offline.');
+            }
+        }
+    } catch (err) {
+        console.error('[Live2D] Lỗi khi khởi tạo tài nguyên Live2D cục bộ:', err.message);
+    }
+}
+
 async function verifyLive2dLibs() {
     const libs = [
         {
@@ -74,10 +114,12 @@ async function verifyLive2dLibs() {
                 }
             }
         }
-        console.log('[Live2D] Hoàn thành kiểm tra thư viện Live2D.');
+
+        await ensureLive2dModelAssets();
+        console.log('[Live2D] Hoàn thành kiểm tra thư viện và asset Live2D.');
     } catch (err) {
         console.error('[Live2D] Gặp lỗi trong tiến trình khởi tạo thư mục:', err);
     }
 }
 
-module.exports = { downloadFile, verifyLive2dLibs };
+module.exports = { downloadFile, verifyLive2dLibs, ensureLive2dModelAssets };

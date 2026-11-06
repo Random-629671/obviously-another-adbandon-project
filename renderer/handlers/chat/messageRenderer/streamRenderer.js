@@ -8,7 +8,7 @@ export function requestStreamRender() {
     
     const now = Date.now();
     const constants = appContext.getProjectConstants();
-    const interval = constants?.typing?.streamRenderIntervalMs || 60;
+    const interval = constants?.typing?.streamRenderIntervalMs || 30;
     const renderDelay = Math.max(0, interval - (now - chatState.lastStreamUpdate)); 
     
     chatState.streamUpdateTimeout = setTimeout(() => {
@@ -64,6 +64,15 @@ export function requestStreamRender() {
             }
         }
     }, renderDelay);
+}
+
+export function resetStreamRenderer() {
+    if (chatState.streamUpdateTimeout) {
+        clearTimeout(chatState.streamUpdateTimeout);
+        chatState.streamUpdateTimeout = null;
+    }
+    chatState.streamingBubble = null;
+    chatState.wrappingbubble = null;
 }
 
 export function handleStreamingChunk(envelope) {
@@ -151,7 +160,7 @@ export function handleStreamingChunk(envelope) {
         }
     }
 
-    const isDone = Boolean(envelope.isDone || meta.isDone);
+    const isDone = Boolean(envelope.isDone || meta.isDone || envelope.isFinal || meta.isFinal);
     const isFinal = Boolean(envelope.isFinal || meta.isFinal);
 
     if (isDone) {
@@ -168,7 +177,6 @@ export function handleStreamingChunk(envelope) {
             const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
             const thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
 
-            // Gỡ bỏ con trỏ gõ máy nếu có
             const typingCursor = chatState.streamingBubble.querySelector('.typing-cursor');
             if (typingCursor) {
                 typingCursor.classList.remove('typing-cursor');
@@ -215,7 +223,6 @@ export function handleStreamingChunk(envelope) {
             }
         }
 
-        // Bẫy phòng vệ reset triệt để trạng thái bubble bộ đệm
         chatState.streamingBubble = null;
         chatState.wrappingbubble = null;
 

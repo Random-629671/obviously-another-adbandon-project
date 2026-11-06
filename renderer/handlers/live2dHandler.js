@@ -3,12 +3,77 @@ import { appContext } from '../appContext.js';
 let app = null;
 let currentLive2DModel = null;
 let live2dMouthValue = 0;
+let isControlsInitialized = false;
 
-// Tập hợp theo dõi để ngăn lỗi liên kết nhiều lần của Web Audio API (InvalidStateError)
 const connectedAudioElements = new WeakSet();
 
 let initAttempts = 0;
 const MAX_INIT_ATTEMPTS = 5;
+
+let audioContext = null;
+let analyser = null;
+let dataArray = null;
+
+function showFallbackAvatar(container, canvas) {
+    if (canvas) {
+        canvas.style.display = 'none';
+    }
+    let placeholder = document.getElementById('live2d-placeholder');
+    if (!placeholder) {
+        placeholder = document.createElement('div');
+        placeholder.id = 'live2d-placeholder';
+        placeholder.className = 'live2d-placeholder';
+        placeholder.style.cssText = 'display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: 220px; color: var(--text-muted, #8e9297); text-align: center; user-select: none; pointer-events: none; padding: 12px; box-sizing: border-box;';
+        placeholder.innerHTML = `
+            <div class="live2d-avatar-fallback" style="display: flex; flex-direction: column; align-items: center; justify-content: center;">
+                <div class="live2d-fallback-icon" id="live2d-fallback-icon" style="font-size: 56px; margin-bottom: 8px; filter: drop-shadow(0 4px 12px rgba(0,0,0,0.4)); transition: transform 0.08s ease;">✨</div>
+                <div class="live2d-fallback-label" style="font-size: 13px; font-weight: 600; color: var(--text-normal, #dcddde); margin-bottom: 4px;">AI Companion</div>
+                <div class="live2d-fallback-sub" style="font-size: 11px; opacity: 0.7;">Offline Mode</div>
+            </div>
+        `;
+        container.appendChild(placeholder);
+    } else {
+        placeholder.style.display = 'flex';
+    }
+}
+
+function hideFallbackAvatar(canvas) {
+    const placeholder = document.getElementById('live2d-placeholder');
+    if (placeholder) {
+        placeholder.style.display = 'none';
+    }
+    if (canvas) {
+        canvas.style.display = 'block';
+    }
+}
+
+function setupControlsAndDragging(container) {
+    if (isControlsInitialized) return;
+    isControlsInitialized = true;
+
+    const toggleBtn = document.getElementById('live2d-toggle-btn');
+    if (toggleBtn) {
+        toggleBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isCollapsed = container.classList.toggle('collapsed');
+            toggleBtn.textContent = isCollapsed ? '➕' : '➖';
+            if (!isCollapsed && currentLive2DModel) {
+                const delay = appContext.getProjectConstants()?.live2d?.transitionDelayMs || 310;
+                setTimeout(adjustModelScaleAndPosition, delay);
+            }
+        });
+    }
+
+    const closeBtn = document.getElementById('live2d-close-btn');
+    if (closeBtn) {
+        closeBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            container.style.display = 'none';
+        });
+    }
+
+    setupDraggableWidget(container);
+}
 
 export async function initLive2D() {
     const container = document.getElementById('live2d-container');
@@ -18,8 +83,10 @@ export async function initLive2D() {
     if (!window.PIXI || !window.PIXI.live2d) {
         initAttempts++;
         if (initAttempts > MAX_INIT_ATTEMPTS) {
-            console.error("[Live2D] PIXI hoặc pixi-live2d-display không thể nạp sau nhiều lần thử.");
-            container.style.display = 'none';
+            console.warn("[Live2D] PIXI hoặc pixi-live2d-display không thể nạp sau nhiều lần thử. Kích hoạt fallback avatar.");
+            showFallbackAvatar(container, canvas);
+            setupControlsAndDragging(container);
+            registerFallbackHooks();
             return;
         }
         console.warn(`[Live2D] PIXI hoặc pixi-live2d-display chưa sẵn sàng (Lần thử ${initAttempts}/${MAX_INIT_ATTEMPTS}). Đang thử lại sau...`);
@@ -32,88 +99,97 @@ export async function initLive2D() {
     const { Live2DModel } = window.PIXI.live2d;
 
     try {
-        app = new window.PIXI.Application({
-            view: canvas,
-            autoStart: true,
-            backgroundAlpha: 0, 
-            resizeTo: container
-        });
+        if (!app) {
+            app = new window.PIXI.Application({
+                view: canvas,
+                autoStart: true,
+                backgroundAlpha: 0,
+                resizeTo: container
+            });
+        }
 
         const constants = appContext.getProjectConstants();
         const localModelUrl = constants?.live2d?.localModelUrl || '../data/live2d/model.json';
         const fallbackCdnUrl = constants?.live2d?.fallbackCdnUrl || '';
 
+        let modelLoaded = false;
+
         try {
             currentLive2DModel = await Live2DModel.from(localModelUrl, { autoInteract: true });
             console.log("[Live2D] Đã nạp thành công mô hình cục bộ.");
+            modelLoaded = true;
         } catch (localError) {
-            console.warn("[Live2D] Không tìm thấy mô hình cục bộ. Đang chuyển sang nạp từ CDN...");
-            currentLive2DModel = await Live2DModel.from(fallbackCdnUrl, { autoInteract: true });
-        }
-
-        app.stage.addChild(currentLive2DModel);
-
-        adjustModelScaleAndPosition();
-
-        window.addEventListener('resize', adjustModelScaleAndPosition);
-
-        currentLive2DModel.on('update', () => {
-            if (currentLive2DModel.internalModel && currentLive2DModel.internalModel.coreModel) {
-                const mouthVal = live2dMouthValue || 0;
-                if (currentLive2DModel.internalModel.coreModel.setParameterValueById) {
-                    currentLive2DModel.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', mouthVal);
-                } else if (currentLive2DModel.internalModel.coreModel.setParamFloat) {
-                    currentLive2DModel.internalModel.coreModel.setParamFloat('PARAM_MOUTH_OPEN_Y', mouthVal);
+            console.warn("[Live2D] Không nạp được mô hình cục bộ:", localError.message);
+            if (fallbackCdnUrl && typeof fallbackCdnUrl === 'string' && fallbackCdnUrl.trim().length > 0) {
+                try {
+                    console.log("[Live2D] Đang chuyển sang nạp từ CDN fallback...");
+                    currentLive2DModel = await Live2DModel.from(fallbackCdnUrl, { autoInteract: true });
+                    console.log("[Live2D] Đã nạp thành công mô hình từ CDN fallback.");
+                    modelLoaded = true;
+                } catch (cdnError) {
+                    console.warn("[Live2D] Không thể tải mô hình từ CDN fallback (offline hoặc lỗi mạng):", cdnError.message);
                 }
             }
-        });
+        }
+
+        if (modelLoaded && currentLive2DModel) {
+            hideFallbackAvatar(canvas);
+            app.stage.addChild(currentLive2DModel);
+            adjustModelScaleAndPosition();
+
+            window.removeEventListener('resize', adjustModelScaleAndPosition);
+            window.addEventListener('resize', adjustModelScaleAndPosition);
+
+            currentLive2DModel.on('update', () => {
+                if (currentLive2DModel.internalModel && currentLive2DModel.internalModel.coreModel) {
+                    const mouthVal = live2dMouthValue || 0;
+                    if (currentLive2DModel.internalModel.coreModel.setParameterValueById) {
+                        currentLive2DModel.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', mouthVal);
+                    } else if (currentLive2DModel.internalModel.coreModel.setParamFloat) {
+                        currentLive2DModel.internalModel.coreModel.setParamFloat('PARAM_MOUTH_OPEN_Y', mouthVal);
+                    }
+                }
+            });
+        } else {
+            console.log("[Live2D] Kích hoạt avatar tĩnh dự phòng (Graceful Offline Degradation).");
+            showFallbackAvatar(container, canvas);
+        }
 
         appContext.registerLive2dHooks({
             mouthSync: registerAudioForLipSync,
             triggerEmotion: triggerLive2DEmotion
         });
 
-        const toggleBtn = document.getElementById('live2d-toggle-btn');
-        if (toggleBtn) {
-            toggleBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const isCollapsed = container.classList.toggle('collapsed');
-                toggleBtn.textContent = isCollapsed ? '➕' : '➖';
-                if (!isCollapsed) {
-                    const delay = appContext.getProjectConstants()?.live2d?.transitionDelayMs || 310;
-                    setTimeout(adjustModelScaleAndPosition, delay);
-                }
-            });
-        }
-
-        const closeBtn = document.getElementById('live2d-close-btn');
-        if (closeBtn) {
-            closeBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                container.style.display = 'none';
-            });
-        }
-
-        setupDraggableWidget(container);
+        setupControlsAndDragging(container);
 
     } catch (err) {
-        console.error("[Live2D] Gặp sự cố nghiêm trọng khi khởi tạo Live2D Application:", err);
-        if (container) {
-            container.style.display = 'none';
-        }
+        console.error("[Live2D] Gặp sự cố khi khởi tạo Live2D Application:", err);
+        showFallbackAvatar(container, canvas);
+        setupControlsAndDragging(container);
+        registerFallbackHooks();
     }
+}
+
+function registerFallbackHooks() {
+    appContext.registerLive2dHooks({
+        mouthSync: registerAudioForLipSync,
+        triggerEmotion: (tone) => {
+            console.debug(`[Live2D Offline] Emotion '${tone}' received.`);
+        }
+    });
 }
 
 function adjustModelScaleAndPosition() {
     if (!currentLive2DModel || !app) return;
 
     const container = document.getElementById('live2d-container');
+    if (!container) return;
     const width = container.clientWidth;
     const height = container.clientHeight;
 
     const scaleX = width / currentLive2DModel.width;
     const scaleY = height / currentLive2DModel.height;
-    
+
     const multiplier = appContext.getProjectConstants()?.live2d?.scaleMultiplier || 0.85;
     const scale = Math.min(scaleX, scaleY) * multiplier;
 
@@ -131,7 +207,7 @@ function setupDraggableWidget(container) {
     const dragHandle = document.getElementById('live2d-drag-handle') || container;
 
     dragHandle.addEventListener('mousedown', (e) => {
-        if (e.target.tagName === 'BUTTON') return; 
+        if (e.target.tagName === 'BUTTON') return;
         e.preventDefault();
         isDragging = true;
         startX = e.clientX;
@@ -166,10 +242,6 @@ function setupDraggableWidget(container) {
     }
 }
 
-let audioContext = null;
-let analyser = null;
-let dataArray = null;
-
 export function registerAudioForLipSync(audioElement) {
     try {
         if (!audioContext) {
@@ -184,6 +256,8 @@ export function registerAudioForLipSync(audioElement) {
             audioContext.resume();
         }
 
+        let animationFrameId = null;
+
         if (!connectedAudioElements.has(audioElement)) {
             const source = audioContext.createMediaElementSource(audioElement);
             source.connect(analyser);
@@ -191,16 +265,27 @@ export function registerAudioForLipSync(audioElement) {
             connectedAudioElements.add(audioElement);
 
             const cleanupConnection = () => {
+                if (animationFrameId) {
+                    cancelAnimationFrame(animationFrameId);
+                    animationFrameId = null;
+                }
                 try {
                     source.disconnect();
                 } catch (e) {
-                    console.debug("[Live2D LipSync] Source already disconnected.");
+                    console.debug("[Live2D LipSync] Source already disconnected:", e.message);
+                }
+                const fallbackIcon = document.getElementById('live2d-fallback-icon');
+                if (fallbackIcon) {
+                    fallbackIcon.style.transform = 'scale(1)';
                 }
             };
 
             audioElement.addEventListener('ended', () => {
                 live2dMouthValue = 0;
                 cleanupConnection();
+                if (audioElement.src && audioElement.src.startsWith('blob:')) {
+                    URL.revokeObjectURL(audioElement.src);
+                }
             });
 
             audioElement.addEventListener('pause', () => {
@@ -214,8 +299,10 @@ export function registerAudioForLipSync(audioElement) {
                 }
                 try {
                     source.connect(analyser);
-                } catch (e) {}
-                updateLips();
+                } catch (e) {
+                    console.debug("[Live2D LipSync] Source reconnect status:", e.message);
+                }
+                startLipsAnimation();
             });
         }
 
@@ -227,18 +314,37 @@ export function registerAudioForLipSync(audioElement) {
                     total += dataArray[i];
                 }
                 const average = total / dataArray.length;
-                
+
                 const divider = appContext.getProjectConstants()?.live2d?.amplitudeDivider || 65.0;
                 live2dMouthValue = Math.min(1.0, (average / divider));
-                
-                requestAnimationFrame(updateLips);
+
+                const fallbackIcon = document.getElementById('live2d-fallback-icon');
+                if (fallbackIcon) {
+                    const scale = 1 + live2dMouthValue * 0.2;
+                    fallbackIcon.style.transform = `scale(${scale})`;
+                }
+
+                animationFrameId = requestAnimationFrame(updateLips);
             } else {
                 live2dMouthValue = 0;
+                const fallbackIcon = document.getElementById('live2d-fallback-icon');
+                if (fallbackIcon) {
+                    fallbackIcon.style.transform = 'scale(1)';
+                }
+                animationFrameId = null;
             }
         }
 
-        if (!audioElement.paused) {
+        function startLipsAnimation() {
+            if (animationFrameId) {
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+            }
             updateLips();
+        }
+
+        if (!audioElement.paused) {
+            startLipsAnimation();
         }
 
     } catch (err) {
@@ -273,4 +379,27 @@ export function triggerLive2DEmotion(tone) {
     if (motionGroup && currentLive2DModel.internalModel && currentLive2DModel.internalModel.motionManager) {
         currentLive2DModel.motion(motionGroup);
     }
+}
+
+export function cleanupLive2D() {
+    window.removeEventListener('resize', adjustModelScaleAndPosition);
+    if (app) {
+        try {
+            app.destroy(true, { children: true, texture: true, baseTexture: true });
+        } catch (e) {
+            console.debug("[Live2D] Error during PIXI app teardown:", e.message);
+        }
+        app = null;
+    }
+    currentLive2DModel = null;
+    if (audioContext && audioContext.state !== 'closed') {
+        try {
+            audioContext.close();
+        } catch (e) {
+            console.debug("[Live2D] AudioContext close status:", e.message);
+        }
+        audioContext = null;
+    }
+    isControlsInitialized = false;
+    initAttempts = 0;
 }

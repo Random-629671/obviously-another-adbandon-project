@@ -5,7 +5,8 @@ let chatbotService;
 let log;
 let registerIpcHandlers;
 
-let mainWindow;
+let mainWindow = null;
+const isHeadless = process.argv.includes('--headless');
 
 function createWindow() {
     mainWindow = new BrowserWindow({
@@ -45,7 +46,12 @@ function sendChatMessageToUI(senderOrEnvelope, message, meta) {
             mainWindow.webContents.send('bot-response', { type: senderOrEnvelope, message: message, meta: meta });
         }
     } else {
-        console.log("Could not send chat message to UI: mainWindow is not available or destroyed.");
+        const localLog = log || console;
+        if (typeof localLog.warn === 'function') {
+            localLog.warn("Could not send chat message to UI: mainWindow is not available or destroyed.");
+        } else {
+            console.warn("Could not send chat message to UI: mainWindow is not available or destroyed.");
+        }
     }
 }
 
@@ -56,21 +62,37 @@ app.whenReady().then(async () => {
 
     try {
         await chatbotService.initializeService();
-        log.info("Bot is awake and ready in the UI!");
+        const startMessage = isHeadless 
+            ? "Bot is awake and ready in Headless CLI mode!" 
+            : "Bot is awake and ready in the UI!";
+        log.info(startMessage);
     } catch (error) {
         log.alert("CRITICAL: Failed to initialize chatbot service.", error);
         app.quit();
         return;
     }
 
-    const window = createWindow();
-
-    log.initLogger(sendLogToUI);
-    chatbotService.registerUICallback(sendChatMessageToUI);
-    registerIpcHandlers(window);
+    if (!isHeadless) {
+        const window = createWindow();
+        log.initLogger(sendLogToUI);
+        chatbotService.registerUICallback(sendChatMessageToUI);
+        registerIpcHandlers(window);
+    } else {
+        log.initLogger((msg) => {
+            console.log(`[Headless Log] ${typeof msg === 'object' ? JSON.stringify(msg) : msg}`);
+        });
+        chatbotService.registerUICallback((senderOrEnvelope, message, meta) => {
+            console.log('[Headless Chat]', senderOrEnvelope, message, meta);
+        });
+        try {
+            registerIpcHandlers(null);
+        } catch (ipcErr) {
+            console.warn('[Headless] IPC handlers skipped or partial in headless mode:', ipcErr.message);
+        }
+    }
 
     app.on('activate', function () {
-        if (BrowserWindow.getAllWindows().length === 0) {
+        if (!isHeadless && BrowserWindow.getAllWindows().length === 0) {
             createWindow();
         }
     });
@@ -80,7 +102,7 @@ let isCleanedUp = false;
 
 app.on('before-quit', async (e) => {
     if (!isCleanedUp) {
-        e.preventDefault(); // Ngăn chặn thoát mặc định để thực hiện dọn dẹp bất đồng bộ an toàn
+        e.preventDefault();
         
         const localLog = log || console;
         if (typeof localLog.warn === 'function') {
@@ -90,7 +112,6 @@ app.on('before-quit', async (e) => {
         }
 
         try {
-            // Đồng bộ toàn bộ dữ liệu của các phiên lịch sử đang hoạt động xuống đĩa cứng
             const Session = require('./services/session/session.js');
             if (Session && Session.activeSessions && Session.activeSessions.size > 0) {
                 const message = `Flushing ${Session.activeSessions.size} active session(s) before quit...`;
@@ -102,7 +123,6 @@ app.on('before-quit', async (e) => {
 
                 for (const session of Session.activeSessions) {
                     try {
-                        // Chờ tác vụ đồng bộ của mỗi phiên hoàn thành hoàn toàn
                         await session.flushImmediately();
                     } catch (sessionErr) {
                         const errMsg = `Error flushing session ${session.sessionId} during shutdown:`;
@@ -124,7 +144,6 @@ app.on('before-quit', async (e) => {
         }
 
         try {
-            // Thực hiện dọn dẹp phân tích đóng/tắt dịch vụ nếu có
             if (chatbotService && typeof chatbotService.cleanup === 'function') {
                 await chatbotService.cleanup();
             }
@@ -138,17 +157,31 @@ app.on('before-quit', async (e) => {
         }
 
         isCleanedUp = true;
-        app.quit(); // Thoát ứng dụng sau khi hoàn tất dọn dẹp
+        app.quit();
     }
 });
 
 app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (!isHeadless && process.platform !== 'darwin') {
         app.quit();
     }
 });
 
 process.on('uncaughtException', (error) => {
-    console.error('UNCAUGHT EXCEPTION:', error);
+    const localLog = log || console;
+    if (typeof localLog.alert === 'function') {
+        localLog.alert('CRITICAL UNCAUGHT EXCEPTION:', error);
+    } else {
+        console.error('CRITICAL UNCAUGHT EXCEPTION:', error);
+    }
     process.exit(1);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+    const localLog = log || console;
+    if (typeof localLog.alert === 'function') {
+        localLog.alert('CRITICAL UNHANDLED PROMISE REJECTION:', reason);
+    } else {
+        console.error('CRITICAL UNHANDLED PROMISE REJECTION:', reason);
+    }
 });

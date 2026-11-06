@@ -6,6 +6,20 @@ const fileManager = require('../../utils/core/fileMng.js');
 class Session {
     static activeSessions = new Set();
 
+    static removeSession(sessionId) {
+        for (const session of Session.activeSessions) {
+            if (session.sessionId === sessionId) {
+                if (session.flushTimeout) {
+                    clearTimeout(session.flushTimeout);
+                    session.flushTimeout = null;
+                }
+                Session.activeSessions.delete(session);
+                log.info(`[Session] Pruned session ${sessionId} from active sessions registry.`);
+                break;
+            }
+        }
+    }
+
     constructor(existingSessionId = null, filename = null, initialSystemInstruction = "") {
         this.sessionId = existingSessionId || nanoid(16);
         this.lastMessageTime = new Date();
@@ -66,9 +80,11 @@ class Session {
         
         if (this.flushTimeout) {
             clearTimeout(this.flushTimeout);
+            this.flushTimeout = null;
         }
 
         this.flushTimeout = setTimeout(() => {
+            this.flushTimeout = null;
             this.writeQueue = this.writeQueue.then(async () => {
                 try {
                     const sessionFile = this.filename || (fileManager.currentSessionHistoryPath() ? path.basename(fileManager.currentSessionHistoryPath()) : `${this.sessionId}.json`);
@@ -135,6 +151,15 @@ class Session {
 
     getSessionId() {
         return this.sessionId;
+    }
+
+    destroy() {
+        if (this.flushTimeout) {
+            clearTimeout(this.flushTimeout);
+            this.flushTimeout = null;
+        }
+        Session.activeSessions.delete(this);
+        log.info(`Session ${this.sessionId} dereferenced and destroyed.`);
     }
 
     async endSession() {
