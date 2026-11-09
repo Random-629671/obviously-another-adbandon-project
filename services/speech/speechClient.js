@@ -2,9 +2,9 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs-extra');
 const log = require('../../utils/core/logger.js');
-const { STT_MODEL_PATH, TTS_PIPER_MODEL, SPEECH_DAEMON_PORT, TEMP_PATH } = require('../../utils/config/pythonConfig');
-const projectConstantsHandler = require('../../utils/config/projectConstantsHandler');
-const stateManager = require('../session/stateManager');
+const { STT_MODEL_PATH, TTS_PIPER_MODEL, SPEECH_DAEMON_PORT, TEMP_PATH } = require('../../utils/config/pythonConfig.js');
+const projectConstantsHandler = require('../../utils/config/projectConstantsHandler.js');
+const stateManager = require('../session/stateManager.js');
 
 function getAuthHeader() {
     const token = process.env.INTERNAL_AUTH_TOKEN;
@@ -12,6 +12,12 @@ function getAuthHeader() {
 }
 
 function transcribeAudio(filePath) {
+    const state = stateManager.getState();
+    if (state?.config?.stt?.enabled === false) {
+        log.info('STT Service', 'STT is disabled in state configuration. Bypassing request.');
+        return Promise.resolve(null);
+    }
+
     return new Promise((resolve, reject) => {
         log.info('STT Service', `Requesting transcription for: ${path.basename(filePath)}`);
 
@@ -56,11 +62,11 @@ function transcribeAudio(filePath) {
         });
 
         req.setTimeout(30000, () => {
-            req.destroy(new Error("Request timeout after 30 seconds"));
+            req.destroy(new Error("STT request timeout after 30 seconds"));
         });
 
         req.on('error', (err) => {
-            log.alert('STT Service Error', `Failed to connect to Speech Daemon on port ${SPEECH_DAEMON_PORT}. Ensure it is running.`);
+            log.alert('STT Service Error', `Failed to connect to Speech Daemon on port ${SPEECH_DAEMON_PORT}: ${err.message}`);
             reject(err);
         });
 
@@ -70,33 +76,37 @@ function transcribeAudio(filePath) {
 }
 
 async function synthesizeSpeech(segment) {
-    return new Promise(async (resolve, reject) => {
-        const { message, tone } = segment;
+    const state = stateManager.getState();
+    if (state?.config?.tts?.enabled === false) {
+        log.info('TTS Service', 'TTS is disabled in state configuration. Bypassing request.');
+        return null;
+    }
 
-        if (!message || !message.trim()) {
-            return reject(new Error("Text to synthesize cannot be empty."));
-        }
+    const { message, tone } = segment || {};
 
-        await fs.ensureDir(TEMP_PATH);
-        const uniqueId = `tts_output_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.wav`;
-        const outputPath = path.join(TEMP_PATH, uniqueId);
+    if (!message || typeof message !== 'string' || !message.trim()) {
+        throw new Error("Text to synthesize cannot be empty.");
+    }
 
-        const state = stateManager.getState();
-        const constants = projectConstantsHandler.getConstantsSync();
-        
-        const ttsModel = state?.config?.tts?.model || constants.tts?.defaultModel;
-        const defaultTone = constants.tts?.defaultTone || 'friendly';
+    await fs.ensureDir(TEMP_PATH);
+    const uniqueId = `tts_output_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.wav`;
+    const outputPath = path.join(TEMP_PATH, uniqueId);
 
-        log.info(`TTS Service`, `Requesting speech synthesis for tone '${tone}'...`);
+    const constants = projectConstantsHandler.getConstantsSync();
+    const ttsModel = state?.config?.tts?.model || constants.tts?.defaultModel;
+    const defaultTone = constants.tts?.defaultTone || 'friendly';
 
-        const requestData = JSON.stringify({
-            text: message,
-            tone: tone || defaultTone,
-            output_path: outputPath,
-            model_type: ttsModel,
-            model_dir: TTS_PIPER_MODEL
-        });
+    log.info(`TTS Service`, `Requesting speech synthesis for tone '${tone}'...`);
 
+    const requestData = JSON.stringify({
+        text: message,
+        tone: tone || defaultTone,
+        output_path: outputPath,
+        model_type: ttsModel,
+        model_dir: TTS_PIPER_MODEL
+    });
+
+    return new Promise((resolve, reject) => {
         const options = {
             hostname: '127.0.0.1',
             port: parseInt(SPEECH_DAEMON_PORT, 10),
@@ -117,26 +127,30 @@ async function synthesizeSpeech(segment) {
 
             res.on('end', async () => {
                 if (res.statusCode === 200) {
-                    if (await fs.pathExists(outputPath)) {
-                        log.info('TTS Service', 'Audio generated successfully.');
-                        resolve(outputPath);
-                    } else {
-                        log.alert('TTS Service', 'Daemon reported success but output file is missing.');
-                        reject(new Error('Output file missing'));
+                    try {
+                        if (await fs.pathExists(outputPath)) {
+                            log.info('TTS Service', 'Audio generated successfully.');
+                            resolve(outputPath);
+                        } else {
+                            log.alert('TTS Service', 'Daemon reported success but output file is missing.');
+                            reject(new Error('Output file missing'));
+                        }
+                    } catch (fsErr) {
+                        reject(fsErr);
                     }
                 } else {
                     log.alert('TTS Service Error', `HTTP ${res.statusCode}: ${responseBody}`);
-                    reject(new Error(`TTS failed: ${responseBody}`));
+                    reject(new Error(`TTS failed with HTTP ${res.statusCode}: ${responseBody}`));
                 }
             });
         });
 
         req.setTimeout(30000, () => {
-            req.destroy(new Error("Request timeout after 30 seconds"));
+            req.destroy(new Error("TTS request timeout after 30 seconds"));
         });
 
         req.on('error', (err) => {
-            log.alert('TTS Service Error', `Failed to connect to Speech Daemon on port ${SPEECH_DAEMON_PORT}. Ensure it is running.`);
+            log.alert('TTS Service Error', `Failed to connect to Speech Daemon on port ${SPEECH_DAEMON_PORT}: ${err.message}`);
             reject(err);
         });
 

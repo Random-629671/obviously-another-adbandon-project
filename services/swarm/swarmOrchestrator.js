@@ -10,6 +10,9 @@ const { createEnvelope } = require('../../utils/core/contracts/envelopeContract.
 
 const flowPath = path.join(__dirname, '../../data/prompt/flow.json');
 
+/**
+ * Điều phối vòng đời thực thi Swarm đa đặc vụ kèm cơ chế hủy an toàn
+ */
 async function executeSwarm({
     swarmQuery,
     sessionScope,
@@ -19,22 +22,58 @@ async function executeSwarm({
     estimateSessionTokens
 }) {
     const runId = `swarm_${Date.now()}`;
+    const abortController = new AbortController();
+    const abortSignal = abortController.signal;
+
     globalState.setStreaming(runId, true);
-    
     log.info(`[SwarmOrchestrator] Kích hoạt Agent Swarm cho yêu cầu: "${swarmQuery}" (runId: ${runId})`);
-    
+
+    let isAborted = false;
+    const triggerAbort = (reason = "Người dùng yêu cầu hủy hoặc đổi phiên") => {
+        if (isAborted) return;
+        isAborted = true;
+        log.warn(`[SwarmOrchestrator] Tác vụ Swarm bị hủy (${runId}): ${reason}`);
+
+        try {
+            abortController.abort();
+        } catch (e) {
+            log.warn(`[SwarmOrchestrator] Ngoại lệ khi kích hoạt abortController: ${e.message}`);
+        }
+
+        if (typeof api?.abort === 'function') {
+            try {
+                api.abort();
+            } catch (err) {
+                log.warn(`[SwarmOrchestrator] Lỗi khi gọi api.abort(): ${err.message}`);
+            }
+        }
+    };
+
     const isSessionActive = () => {
         try {
+            if (isAborted || abortSignal.aborted) {
+                return false;
+            }
             const currentPath = fileManager.currentSessionHistoryPath();
-            if (!currentPath) return false;
-            return path.basename(currentPath) === sessionScope.filename && globalState.isStreaming(runId);
+            if (!currentPath) {
+                triggerAbort("Không xác định được đường dẫn phiên hiện hành");
+                return false;
+            }
+            const isSameSession = path.basename(currentPath) === sessionScope.filename;
+            const isStreaming = globalState.isStreaming(runId);
+            if (!isSameSession || !isStreaming) {
+                triggerAbort(`Phiên không hoạt động (sameSession: ${isSameSession}, streaming: ${isStreaming})`);
+                return false;
+            }
+            return true;
         } catch (e) {
+            triggerAbort(`Ngoại lệ khi kiểm tra trạng thái phiên: ${e.message}`);
             return false;
         }
     };
 
     if (!isSessionActive()) {
-        log.warn("[SwarmOrchestrator] Swarm aborted because session changed or stream stopped.");
+        log.warn("[SwarmOrchestrator] Swarm bị hủy ngay trước khi bắt đầu do phiên không khả dụng.");
         return;
     }
 
@@ -45,7 +84,7 @@ async function executeSwarm({
         log.alert(`[SwarmOrchestrator] Không tìm thấy tệp cấu hình flow.json tại ${flowPath}`);
         throw new Error(`flow.json not found at ${flowPath}`);
     }
-    
+
     let flowName = "default";
     let swarmQueryCleaned = swarmQuery;
 
@@ -71,7 +110,8 @@ async function executeSwarm({
                 api,
                 sendChatMessageToUI,
                 isSessionActive,
-                historyTurns
+                historyTurns,
+                abortSignal
             });
         } else if (flowConfig.type === "unstructured") {
             await executeUnstructuredSwarm({
@@ -81,57 +121,116 @@ async function executeSwarm({
                 api,
                 sendChatMessageToUI,
                 isSessionActive,
-                historyTurns
+                historyTurns,
+                abortSignal
             });
         }
 
-        const totalTokens = estimateSessionTokens(sessionScope.getTurns());
-        sendChatMessageToUI([
-            createEnvelope({
-                type: 'text',
-                content: '',
-                tone: 'neutral',
-                meta: {
-                    isDone: true,
-                    isFinal: true,
-                    totalTokens
-                }
-            })
-        ], { totalTokens }, sessionScope);
+        if (isSessionActive() && !isAborted) {
+            const totalTokens = estimateSessionTokens(sessionScope.getTurns());
+            sendChatMessageToUI([
+                createEnvelope({
+                    type: 'text',
+                    content: '',
+                    tone: 'neutral',
+                    meta: {
+                        isDone: true,
+                        isFinal: true,
+                        totalTokens
+                    }
+                })
+            ], { totalTokens }, sessionScope);
+        }
 
     } catch (error) {
-        log.alert("[SwarmOrchestrator] Thất bại khi thực thi Agent Swarm loop", error);
-        const errorMsg = projectStringHandler.getString('swarmError', error.message);
-        
-        sendChatMessageToUI([
-            createEnvelope({
-                type: 'error',
-                content: errorMsg,
-                tone: 'serious',
-                meta: {
-                    isError: true,
-                    isDone: true,
-                    isFinal: true
-                }
-            })
-        ], {}, sessionScope);
+        const isCancellation = isAborted ||
+            abortSignal.aborted ||
+            error.name === 'AbortError' ||
+            (typeof error.message === 'string' && (error.message.includes('abort') || error.message.includes('cancelled')));
 
-        if (isSessionActive()) {
-            await sessionScope.addTurn("model", errorMsg, false, [], null, null, { isError: true, type: "error" });
+        if (isCancellation) {
+            log.info(`[SwarmOrchestrator] Swarm ngắt luồng an toàn thành công (runId: ${runId}).`);
+            isAborted = true;
+        } else {
+            log.alert("[SwarmOrchestrator] Thất bại khi thực thi Agent Swarm loop", error);
+            const errorMsg = projectStringHandler.getString('swarmError', error.message);
+
+            sendChatMessageToUI([
+                createEnvelope({
+                    type: 'error',
+                    content: errorMsg,
+                    tone: 'serious',
+                    meta: {
+                        isError: true,
+                        isDone: true,
+                        isFinal: true
+                    }
+                })
+            ], {}, sessionScope);
+
+            if (isSessionActive()) {
+                await sessionScope.addTurn("model", errorMsg, false, [], null, null, { isError: true, type: "error" });
+            }
         }
     } finally {
         globalState.clearStreaming(runId);
-        sendChatMessageToUI([
-            createEnvelope({
-                type: 'text',
-                content: '',
-                tone: 'neutral',
-                meta: {
-                    isDone: true,
-                    isFinal: true
+
+        if (isAborted || abortSignal.aborted) {
+            log.info(`[SwarmOrchestrator] Tiến hành dọn dẹp trạng thái Swarm bị hủy (runId: ${runId})`);
+
+            try {
+                const currentTurns = sessionScope.getTurns();
+                const cleanedTurns = currentTurns.filter(t => !t.metadata?.isSwarmInternal);
+                if (cleanedTurns.length < currentTurns.length) {
+                    if (typeof sessionScope.truncateTurns === 'function') {
+                        sessionScope.truncateTurns(cleanedTurns.length);
+                    } else if (Array.isArray(sessionScope.turns)) {
+                        sessionScope.turns = cleanedTurns;
+                    }
+                    if (typeof sessionScope.flushImmediately === 'function') {
+                        sessionScope.flushImmediately();
+                    }
                 }
-            })
-        ], {}, sessionScope);
+            } catch (cleanErr) {
+                log.warn(`[SwarmOrchestrator] Lỗi khi dọn dẹp turns Swarm bị hủy: ${cleanErr.message}`);
+            }
+
+            sendChatMessageToUI([
+                createEnvelope({
+                    type: 'swarm_step',
+                    content: 'Tác vụ Swarm đã dừng theo yêu cầu.',
+                    tone: 'neutral',
+                    meta: {
+                        isCancelled: true,
+                        isDone: true,
+                        isFinal: true,
+                        status: 'cancelled'
+                    }
+                }),
+                createEnvelope({
+                    type: 'text',
+                    content: '',
+                    tone: 'neutral',
+                    meta: {
+                        isCancelled: true,
+                        isDone: true,
+                        isFinal: true
+                    }
+                })
+            ], {}, sessionScope);
+        } else {
+            sendChatMessageToUI([
+                createEnvelope({
+                    type: 'text',
+                    content: '',
+                    tone: 'neutral',
+                    meta: {
+                        isDone: true,
+                        isFinal: true
+                    }
+                })
+            ], {}, sessionScope);
+        }
     }
 }
 

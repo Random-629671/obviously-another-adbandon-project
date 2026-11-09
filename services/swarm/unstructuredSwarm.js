@@ -3,6 +3,9 @@ const agentManager = require('./agentManager.js');
 const { runToolCallingLoop } = require('../core/orchestrator/toolExecutor.js');
 const { mapTurnsToPromptFormat } = require('./swarmTurnBuilder.js');
 
+/**
+ * Điều phối vòng lặp thảo luận tự do giữa các đặc vụ cho đến khi đồng thuận
+ */
 async function executeUnstructuredSwarm({
     flowConfig,
     swarmQueryCleaned,
@@ -10,7 +13,8 @@ async function executeUnstructuredSwarm({
     api,
     sendChatMessageToUI,
     isSessionActive,
-    historyTurns
+    historyTurns,
+    abortSignal
 }) {
     const agents = flowConfig.agents || [];
     const discussionHistory = [
@@ -23,15 +27,17 @@ async function executeUnstructuredSwarm({
     const consensusKeyword = flowConfig.consensus_keyword || "CONSENSUS_REACHED";
     const cleanHistoryTurns = historyTurns.filter(t => !t.metadata?.isSwarmInternal);
 
+    const isDiscussionActive = () => isSessionActive() && !abortSignal?.aborted;
+
     while (!consensusReached && round < maxRounds) {
         log.info(`[SwarmOrchestrator] Bắt đầu thảo luận tự do vòng ${round + 1}`);
         for (const agentKey of agents) {
-            if (consensusReached || !isSessionActive()) break;
+            if (consensusReached || !isDiscussionActive()) break;
 
             const agentConfig = await agentManager.getAgent(agentKey);
             const agentPrompt = await agentManager.getAgentSystemPrompt(agentKey);
 
-            const dynamicPrompt = agentPrompt + 
+            const dynamicPrompt = agentPrompt +
                 `\n\nBạn đang thảo luận tự do với các đặc vụ khác. Khi cả nhóm đã thống nhất và đạt được giải pháp kỹ thuật cuối cùng tối ưu, hãy viết chữ '${consensusKeyword}' ở cuối tin nhắn của bạn để báo hiệu kết thúc cuộc thảo luận.`;
 
             const agentBoxKey = `${agentKey}_round_${round}`;
@@ -43,13 +49,14 @@ async function executeUnstructuredSwarm({
 
             const requestContext = {
                 systemInstructionOverride: dynamicPrompt,
-                activeAgentKey: agentKey
+                activeAgentKey: agentKey,
+                abortSignal
             };
 
             const agentStepInitialTurnsCount = sessionScope.getTurns().length;
 
             const getAgentPromptTurns = () => {
-                let promptTurns = [];
+                const promptTurns = [];
                 discussionHistory.forEach(turn => {
                     if (turn.agentKey === agentKey) {
                         promptTurns.push({ role: "model", text: turn.text });
@@ -80,11 +87,11 @@ async function executeUnstructuredSwarm({
                 uiType: "swarm_step",
                 agentConfig,
                 autoCommitHooks: true,
-                isSessionActive,
+                isSessionActive: isDiscussionActive,
                 requestContext
             });
 
-            if (!isSessionActive()) return;
+            if (!isDiscussionActive()) return;
 
             const fullAgentText = agentResult.accumulatedText || "";
 
@@ -103,7 +110,7 @@ async function executeUnstructuredSwarm({
         round++;
     }
 
-    if (!isSessionActive()) return;
+    if (!isDiscussionActive()) return;
 
     let consolidatedReport = `--- BÁO CÁO THẢO LUẬN NHÓM ĐẶC VỤ ---\n\n`;
     discussionHistory.slice(1).forEach(turn => {
@@ -124,7 +131,10 @@ async function executeUnstructuredSwarm({
         chatMode: "normal",
         uiType: "text",
         autoCommitHooks: false,
-        isSessionActive
+        isSessionActive: isDiscussionActive,
+        requestContext: {
+            abortSignal
+        }
     });
 }
 

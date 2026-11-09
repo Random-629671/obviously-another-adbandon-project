@@ -33,9 +33,10 @@ export async function openCodingSessionWorkspace(sessionFile, onUpdate) {
 
     if (backBtn && !backBtn._hasListener) {
         backBtn._hasListener = true;
-        backBtn.addEventListener('click', () => {
+        backBtn.addEventListener('click', async () => {
             workspacePage.style.display = 'none';
             overviewPage.style.display = 'flex';
+            await syncCodingModeConfig(false, '');
             if (typeof onUpdate === 'function') onUpdate('coding');
         });
     }
@@ -56,14 +57,29 @@ export async function openCodingSessionWorkspace(sessionFile, onUpdate) {
         saveMetaBtn._hasListener = true;
         saveMetaBtn.addEventListener('click', async () => {
             const updatedDir = allowedDirInput ? allowedDirInput.value : '';
-            await window.electronAPI.updateCodingMetadata({
-                filename: sessionFile,
-                systemPrompt: systemPromptInput.value,
-                allowedDir: updatedDir,
-                note: notesInput.value
-            });
+            const updatedPrompt = systemPromptInput ? systemPromptInput.value : '';
+            const updatedNote = notesInput ? notesInput.value : '';
+            const currentTitle = activeTitle ? activeTitle.textContent : '';
 
-            await syncCodingModeConfig(true, updatedDir);
+            if (window.electronAPI && typeof window.electronAPI.updateWorkspaceSettings === 'function') {
+                await window.electronAPI.updateWorkspaceSettings({
+                    filename: sessionFile,
+                    coding_mode_active: true,
+                    workspace_path: updatedDir,
+                    systemPrompt: updatedPrompt,
+                    allowedDir: updatedDir,
+                    note: updatedNote,
+                    title: currentTitle
+                });
+            } else {
+                await window.electronAPI.updateCodingMetadata({
+                    filename: sessionFile,
+                    systemPrompt: updatedPrompt,
+                    allowedDir: updatedDir,
+                    note: updatedNote
+                });
+                await syncCodingModeConfig(true, updatedDir);
+            }
 
             saveMetaBtn.textContent = 'Saved!';
             setTimeout(() => { saveMetaBtn.textContent = 'Save Settings'; }, 1500);

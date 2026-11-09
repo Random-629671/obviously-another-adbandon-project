@@ -23,7 +23,8 @@ async function executeSingleTool({
     sendChatMessageToUI,
     continueLoopObj,
     isNeuro = false,
-    swarmMetadata = null
+    swarmMetadata = null,
+    workingTurns = null
 }) {
     const toolName = call.name;
     const args = call.args || {};
@@ -62,6 +63,11 @@ async function executeSingleTool({
             callId,
             toolName
         });
+
+        if (sessionScope && typeof sessionScope.flushImmediately === 'function') {
+            await sessionScope.flushImmediately();
+        }
+
         continueLoopObj.value = false;
         return;
     }
@@ -167,13 +173,33 @@ async function executeSingleTool({
         text: toolResultStr
     };
 
-    // Tool Result được ghi nhận là một lượt system để cung cấp context cho LLM
-    await sessionScope.addTurn("system", toolResultStr, false, [], null, toolResultPayload, {
+    const toolTurnMetadata = {
         ...(swarmMetadata || {}),
         callId,
         agentKey,
         isError
-    });
+    };
+
+    // Duy trì tính toàn vẹn của chuỗi workingTurns cho các vòng lặp LLM kế tiếp
+    if (Array.isArray(workingTurns)) {
+        workingTurns.push({
+            role: "tool",
+            text: toolResultStr,
+            isThought: false,
+            attachments: [],
+            toolCalls: null,
+            toolResult: toolResultPayload,
+            metadata: toolTurnMetadata
+        });
+    }
+
+    // Tool Result được ghi nhận là một lượt system để cung cấp context cho LLM
+    await sessionScope.addTurn("system", toolResultStr, false, [], null, toolResultPayload, toolTurnMetadata);
+
+    // Kích hoạt ghi đĩa tức thì, bypass bộ đệm debounce 1.500ms
+    if (sessionScope && typeof sessionScope.flushImmediately === 'function') {
+        await sessionScope.flushImmediately();
+    }
 }
 
 module.exports = {

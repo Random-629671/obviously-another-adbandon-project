@@ -43,3 +43,5 @@ changes.txt
 data/mcpCache/
 
 .agent/
+
+.env.local

@@ -80,8 +80,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     createCodingSession: (meta) => ipcRenderer.invoke('create-coding-session', meta),
     updateCodingMetadata: (payload) => ipcRenderer.invoke('update-coding-metadata', payload),
+    updateWorkspaceSettings: (payload) => ipcRenderer.invoke('coding:update-workspace-settings', payload),
     selectDirectory: () => ipcRenderer.invoke('select-directory'),
 
+    getMcpStatus: () => ipcRenderer.invoke('system:get-mcp-status'),
     showConfirmDialog: (options) => ipcRenderer.invoke('show-confirm-dialog', options),
 
     onBotResponse: (callback) => ipcRenderer.on('bot-response', (_event, value) => callback(value)),

@@ -1,4 +1,66 @@
+const log = require('../../../utils/core/logger.js');
 const { extractCleanPrompt } = require('../../../services/core/orchestrator/promptCleaner.js');
+
+/**
+ * Chuẩn hóa và kiểm tra tính toàn vẹn của chuỗi tin nhắn OpenAI.
+ * Đảm bảo mọi turn role "tool" đều có assistant turn tương ứng chứa tool_calls hợp lệ ngay trước đó.
+ *
+ * @param {Array<Object>} messages
+ * @returns {Array<Object>}
+ */
+function validateAndNormalizeOpenAIMessages(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) {
+        return [];
+    }
+
+    const validated = [];
+    /** @type {Map<string, Object>} */
+    const pendingToolCalls = new Map();
+
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+
+        if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            pendingToolCalls.clear();
+            for (const tc of msg.tool_calls) {
+                if (tc.id) {
+                    pendingToolCalls.set(tc.id, tc);
+                }
+            }
+            validated.push(msg);
+        } else if (msg.role === "tool") {
+            const matchingCall = pendingToolCalls.get(msg.tool_call_id);
+            if (matchingCall) {
+                pendingToolCalls.delete(msg.tool_call_id);
+                validated.push(msg);
+            } else {
+                // Orphan tool message: không có assistant tool_calls tương ứng ngay trước đó
+                log.warn(`[OpenAITurnFormatter] Phát hiện orphan tool message không hợp lệ (tool_call_id: ${msg.tool_call_id}). Đang chuẩn hóa thành user role.`);
+                validated.push({
+                    role: "user",
+                    content: `[Tool Output (${msg.name || "unknown"})]: ${msg.content}`
+                });
+            }
+        } else {
+            // Lượt văn bản thường: nếu vẫn còn tool_calls chưa được trả lời, bổ sung fallback rỗng để tránh lỗi HTTP 400
+            if (pendingToolCalls.size > 0) {
+                log.warn(`[OpenAITurnFormatter] Phát hiện ${pendingToolCalls.size} tool_call chưa có kết quả phản hồi trước khi chuyển sang turn mới. Đang tự động bù fallback tool response.`);
+                for (const [missingId, tc] of pendingToolCalls.entries()) {
+                    validated.push({
+                        role: "tool",
+                        tool_call_id: missingId,
+                        name: tc.function?.name || "unknown",
+                        content: "[Tool execution completed without response]"
+                    });
+                }
+                pendingToolCalls.clear();
+            }
+            validated.push(msg);
+        }
+    }
+
+    return validated;
+}
 
 function combineSequentialTurnsForOpenAI(turns, isMultimodal) {
     const messages = [];
@@ -112,9 +174,11 @@ function combineSequentialTurnsForOpenAI(turns, isMultimodal) {
             });
         }
     }
-    return messages;
+
+    return validateAndNormalizeOpenAIMessages(messages);
 }
 
 module.exports = {
-    combineSequentialTurnsForOpenAI
+    combineSequentialTurnsForOpenAI,
+    validateAndNormalizeOpenAIMessages
 };

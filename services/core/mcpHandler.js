@@ -29,8 +29,8 @@ class McpManager {
      * Đồng bộ cấu hình hoạt động (workspace_path, coding_mode_active) sang MCP Proxy qua REST API
      */
     async syncConfig(configToSync = null) {
-        if (configToSync) {
-            this.runtimeConfig = configToSync;
+        if (configToSync && typeof configToSync === 'object') {
+            this.runtimeConfig = { ...(this.runtimeConfig || {}), ...configToSync };
         }
 
         let config = this.runtimeConfig;
@@ -50,7 +50,7 @@ class McpManager {
                     ...getAuthHeaders()
                 },
                 body: JSON.stringify({
-                    coding_mode_active: !!config.coding_mode_active,
+                    coding_mode_active: Boolean(config.coding_mode_active),
                     workspace_path: config.workspace_path || null,
                     activeAgentKey: config.activeAgentKey || null
                 }),
@@ -125,12 +125,58 @@ class McpManager {
     }
 
     /**
+     * Lấy trạng thái sức khỏe và danh sách servers từ MCP Proxy
+     */
+    async getProxyStatus() {
+        try {
+            const res = await fetch(`${this.proxyUrl}/`, {
+                headers: {
+                    ...getAuthHeaders()
+                },
+                signal: AbortSignal.timeout(5000)
+            });
+
+            if (res.ok) {
+                const data = await res.json();
+                return {
+                    online: true,
+                    status: data.status || 'ready',
+                    servers: data.servers || []
+                };
+            }
+            return {
+                online: false,
+                status: 'error',
+                statusCode: res.status,
+                servers: []
+            };
+        } catch (err) {
+            return {
+                online: false,
+                status: 'offline',
+                error: err.message,
+                servers: []
+            };
+        }
+    }
+
+    /**
      * Lấy danh sách công cụ đã được lọc theo thuộc tính enabled và whitelist MCP của Agent (nếu có)
      * Tự động ẩn 4 công cụ lập trình nếu Coding Mode không được kích hoạt
      */
     getTools(agentKey = null) {
-        const config = this.runtimeConfig || (fileMng.readConfigSync ? fileMng.readConfigSync() : {}) || {};
-        const isCodingModeActive = !!(config.coding_mode_active && config.workspace_path);
+        let config = null;
+        try {
+            const stateManager = require('../session/stateManager.js');
+            const state = typeof stateManager.getState === 'function' ? stateManager.getState() : stateManager.state;
+            config = state?.config;
+        } catch (e) {}
+
+        if (!config) {
+            config = this.runtimeConfig || (fileMng.readConfigSync ? fileMng.readConfigSync() : {}) || {};
+        }
+
+        const isCodingModeActive = Boolean(config.coding_mode_active && config.workspace_path);
 
         const codingTools = [
             'read_workspace_file',

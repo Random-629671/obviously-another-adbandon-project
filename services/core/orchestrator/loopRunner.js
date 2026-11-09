@@ -41,7 +41,8 @@ async function runNormalModeStep({
     autoCommitHooks,
     isSessionActive,
     requestContext,
-    constants
+    constants,
+    workingTurns = null
 }) {
     let stepText = "";
     let stepThoughts = "";
@@ -132,6 +133,19 @@ async function runNormalModeStep({
         const toolCalls = result.functionCalls;
         toolCalls.forEach(tc => { if (!tc.id) tc.id = `call_${nanoid(8)}`; });
 
+        // Cập nhật contiguous workingTurns: đưa assistant turn chứa tool_calls vào trước khi chạy tool
+        if (Array.isArray(workingTurns)) {
+            workingTurns.push({
+                role: "model",
+                text: stepText.trim(),
+                isThought: false,
+                attachments: [],
+                toolCalls: [...toolCalls],
+                toolResult: null,
+                metadata: swarmMetadata || {}
+            });
+        }
+
         await sessionScope.addTurn("model", stepText.trim(), false, [], toolCalls, null, swarmMetadata);
 
         const continueLoopObj = { value: true };
@@ -143,7 +157,8 @@ async function runNormalModeStep({
                 sendChatMessageToUI,
                 continueLoopObj,
                 isNeuro: false,
-                swarmMetadata
+                swarmMetadata,
+                workingTurns
             });
 
             toolOutputsSummary.push(`Tool '${call.name}' called with args ${JSON.stringify(call.args)}`);
@@ -154,8 +169,15 @@ async function runNormalModeStep({
             }
 
             if (!continueLoopObj.value) {
+                if (sessionScope && typeof sessionScope.flushImmediately === 'function') {
+                    await sessionScope.flushImmediately();
+                }
                 return { shouldStop: true, stepText, stepThoughts };
             }
+        }
+
+        if (sessionScope && typeof sessionScope.flushImmediately === 'function') {
+            await sessionScope.flushImmediately();
         }
 
         return { hasToolCalls: true, stepText, stepThoughts };
@@ -185,7 +207,8 @@ async function runNeuroModeStep({
     swarmMetadata,
     autoCommitHooks,
     isSessionActive,
-    requestContext
+    requestContext,
+    workingTurns = null
 }) {
     const safeRequestContext = requestContext || {};
     const result = await rateLimiter.schedule(() => api.sendMessage(
@@ -226,6 +249,18 @@ async function runNeuroModeStep({
         const toolCalls = result.functionCalls;
         toolCalls.forEach(tc => { if (!tc.id) tc.id = `call_${nanoid(8)}`; });
 
+        if (Array.isArray(workingTurns)) {
+            workingTurns.push({
+                role: "model",
+                text: result.precedingText?.trim() || "",
+                isThought: false,
+                attachments: [],
+                toolCalls: [...toolCalls],
+                toolResult: null,
+                metadata: swarmMetadata || {}
+            });
+        }
+
         await sessionScope.addTurn("model", result.precedingText?.trim() || "", false, [], toolCalls, null, swarmMetadata);
 
         const continueLoopObj = { value: true };
@@ -237,7 +272,8 @@ async function runNeuroModeStep({
                 sendChatMessageToUI,
                 continueLoopObj,
                 isNeuro: true,
-                swarmMetadata
+                swarmMetadata,
+                workingTurns
             });
 
             if (autoCommitHooks && (call.name === 'write_workspace_file' || call.name === 'patch_workspace_file')) {
@@ -246,9 +282,17 @@ async function runNeuroModeStep({
             }
 
             if (!continueLoopObj.value) {
+                if (sessionScope && typeof sessionScope.flushImmediately === 'function') {
+                    await sessionScope.flushImmediately();
+                }
                 return { shouldStop: true };
             }
         }
+
+        if (sessionScope && typeof sessionScope.flushImmediately === 'function') {
+            await sessionScope.flushImmediately();
+        }
+
         return { hasToolCalls: true };
     }
 
@@ -327,10 +371,30 @@ async function runToolCallingLoop({
     let lastSegments = null;
     let lastUsageTokens = null;
 
+    // Khởi tạo workingTurns bảo đảm userTurn ban đầu không bị thất lạc qua các vòng lặp
+    const initialPrompt = typeof getPromptTurns === 'function' ? getPromptTurns(0) : getPromptTurns;
+    let workingTurns = Array.isArray(initialPrompt) ? [...initialPrompt] : (initialPrompt ? [initialPrompt] : []);
+
+    if (workingTurns.length === 0 && sessionScope && typeof sessionScope.getTurns === 'function') {
+        const sessionTurns = sessionScope.getTurns();
+        if (sessionTurns.length > 0) {
+            const lastTurn = sessionTurns[sessionTurns.length - 1];
+            if (lastTurn.role === 'user' || lastTurn.role === 'system') {
+                workingTurns = [lastTurn];
+            }
+        }
+    }
+
     while (continueLoop && loopCount < maxLoops) {
         if (!isSessionActive()) return { isAborted: true };
 
-        const promptTurns = typeof getPromptTurns === 'function' ? getPromptTurns(loopCount) : getPromptTurns;
+        let promptTurns = workingTurns;
+        if (typeof getPromptTurns === 'function' && loopCount > 0) {
+            const dynamicPrompt = getPromptTurns(loopCount);
+            if (Array.isArray(dynamicPrompt) && dynamicPrompt.length > 0) {
+                promptTurns = dynamicPrompt;
+            }
+        }
 
         if (chatMode === "normal") {
             const stepResult = await runNormalModeStep({
@@ -347,7 +411,8 @@ async function runToolCallingLoop({
                 autoCommitHooks,
                 isSessionActive,
                 requestContext: safeRequestContext,
-                constants
+                constants,
+                workingTurns
             });
 
             if (stepResult?.isAborted) return { isAborted: true };
@@ -377,7 +442,8 @@ async function runToolCallingLoop({
                 swarmMetadata,
                 autoCommitHooks,
                 isSessionActive,
-                requestContext: safeRequestContext
+                requestContext: safeRequestContext,
+                workingTurns
             });
 
             if (stepResult?.isAborted) return { isAborted: true };

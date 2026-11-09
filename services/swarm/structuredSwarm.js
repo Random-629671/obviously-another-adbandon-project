@@ -4,6 +4,9 @@ const { runToolCallingLoop } = require('../core/orchestrator/toolExecutor.js');
 const { buildPromptTurnsFromSlice } = require('./swarmTurnBuilder.js');
 const { getSwarmStepPrompt, getSwarmConsolidatorReportPrompt } = require('../../data/prompt/promptPart/swarmPrompts.js');
 
+/**
+ * Thực thi Swarm theo kịch bản tuyến tính từng bước
+ */
 async function executeStructuredSwarm({
     flowConfig,
     swarmQueryCleaned,
@@ -11,13 +14,16 @@ async function executeStructuredSwarm({
     api,
     sendChatMessageToUI,
     isSessionActive,
-    historyTurns
+    historyTurns,
+    abortSignal
 }) {
     const steps = flowConfig.steps || [];
     const subAgentResponses = [];
 
+    const isStepActive = () => isSessionActive() && !abortSignal?.aborted;
+
     for (let i = 0; i < steps.length; i++) {
-        if (!isSessionActive()) return;
+        if (!isStepActive()) return;
 
         const step = steps[i];
         const agentConfig = await agentManager.getAgent(step.agent);
@@ -34,7 +40,8 @@ async function executeStructuredSwarm({
 
         const requestContext = {
             systemInstructionOverride: agentPrompt,
-            activeAgentKey: step.agent
+            activeAgentKey: step.agent,
+            abortSignal
         };
 
         const stepInitialTurnsCount = sessionScope.getTurns().length;
@@ -56,11 +63,11 @@ async function executeStructuredSwarm({
             uiType: "swarm_step",
             agentConfig,
             autoCommitHooks: true,
-            isSessionActive,
+            isSessionActive: isStepActive,
             requestContext
         });
 
-        if (!isSessionActive()) return;
+        if (!isStepActive()) return;
 
         let cleanAgentText = (stepResult.accumulatedText || "").replace(/\[Calling tool\.\.\.\]/g, "").trim();
         if (!cleanAgentText && stepResult.toolOutputsSummary?.length > 0) {
@@ -76,7 +83,7 @@ async function executeStructuredSwarm({
         });
     }
 
-    if (!isSessionActive()) return;
+    if (!isStepActive()) return;
 
     const mainAgentKey = flowConfig.main_agent || "manager";
     const mainAgentConfig = await agentManager.getAgent(mainAgentKey);
@@ -86,7 +93,8 @@ async function executeStructuredSwarm({
 
     const mainRequestContext = {
         systemInstructionOverride: mainAgentPrompt,
-        activeAgentKey: mainAgentKey
+        activeAgentKey: mainAgentKey,
+        abortSignal
     };
 
     const mainInitialTurnsCount = sessionScope.getTurns().length;
@@ -108,7 +116,7 @@ async function executeStructuredSwarm({
         uiType: "text",
         agentConfig: mainAgentConfig,
         autoCommitHooks: true,
-        isSessionActive,
+        isSessionActive: isStepActive,
         requestContext: mainRequestContext
     });
 }

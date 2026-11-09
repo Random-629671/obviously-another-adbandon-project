@@ -13,6 +13,43 @@ const MAX_INIT_ATTEMPTS = 5;
 let audioContext = null;
 let analyser = null;
 let dataArray = null;
+let userGestureListenersAttached = false;
+
+function ensureAudioContextRunning() {
+    if (!audioContext) {
+        return;
+    }
+
+    if (audioContext.state === 'running') {
+        return;
+    }
+
+    if (audioContext.state === 'suspended') {
+        audioContext.resume().catch((err) => {
+            console.debug("[Live2D WebAudio] Immediate resume awaiting user interaction:", err.message);
+        });
+
+        if (!userGestureListenersAttached) {
+            userGestureListenersAttached = true;
+            const gestureEvents = ['click', 'keydown', 'pointerdown', 'touchstart'];
+
+            const onUserGesture = async () => {
+                gestureEvents.forEach(evt => window.removeEventListener(evt, onUserGesture, true));
+                userGestureListenersAttached = false;
+                if (audioContext && audioContext.state === 'suspended') {
+                    try {
+                        await audioContext.resume();
+                        console.log("[Live2D WebAudio] AudioContext successfully resumed after user gesture.");
+                    } catch (e) {
+                        console.warn("[Live2D WebAudio] AudioContext resume on gesture failed:", e.message);
+                    }
+                }
+            };
+
+            gestureEvents.forEach(evt => window.addEventListener(evt, onUserGesture, { capture: true, once: true }));
+        }
+    }
+}
 
 function showFallbackAvatar(container, canvas) {
     if (canvas) {
@@ -55,6 +92,7 @@ function setupControlsAndDragging(container) {
     if (toggleBtn) {
         toggleBtn.addEventListener('click', (e) => {
             e.stopPropagation();
+            ensureAudioContextRunning();
             const isCollapsed = container.classList.toggle('collapsed');
             toggleBtn.textContent = isCollapsed ? '➕' : '➖';
             if (!isCollapsed && currentLive2DModel) {
@@ -209,6 +247,7 @@ function setupDraggableWidget(container) {
     dragHandle.addEventListener('mousedown', (e) => {
         if (e.target.tagName === 'BUTTON') return;
         e.preventDefault();
+        ensureAudioContextRunning();
         isDragging = true;
         startX = e.clientX;
         startY = e.clientY;
@@ -243,18 +282,23 @@ function setupDraggableWidget(container) {
 }
 
 export function registerAudioForLipSync(audioElement) {
+    if (!audioElement) return;
+
     try {
         if (!audioContext) {
-            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) {
+                console.warn("[Live2D LipSync] Web Audio API không được hỗ trợ trong môi trường này.");
+                return;
+            }
+            audioContext = new AudioContextClass();
             analyser = audioContext.createAnalyser();
             analyser.fftSize = 256;
             const bufferLength = analyser.frequencyBinCount;
             dataArray = new Uint8Array(bufferLength);
         }
 
-        if (audioContext.state === 'suspended') {
-            audioContext.resume();
-        }
+        ensureAudioContextRunning();
 
         let animationFrameId = null;
 
@@ -274,29 +318,29 @@ export function registerAudioForLipSync(audioElement) {
                 } catch (e) {
                     console.debug("[Live2D LipSync] Source already disconnected:", e.message);
                 }
+                live2dMouthValue = 0;
                 const fallbackIcon = document.getElementById('live2d-fallback-icon');
                 if (fallbackIcon) {
                     fallbackIcon.style.transform = 'scale(1)';
                 }
             };
 
-            audioElement.addEventListener('ended', () => {
-                live2dMouthValue = 0;
+            const handleAudioEndOrError = () => {
                 cleanupConnection();
                 if (audioElement.src && audioElement.src.startsWith('blob:')) {
                     URL.revokeObjectURL(audioElement.src);
                 }
-            });
+            };
+
+            audioElement.addEventListener('ended', handleAudioEndOrError);
+            audioElement.addEventListener('error', handleAudioEndOrError);
 
             audioElement.addEventListener('pause', () => {
-                live2dMouthValue = 0;
                 cleanupConnection();
             });
 
             audioElement.addEventListener('play', () => {
-                if (audioContext.state === 'suspended') {
-                    audioContext.resume();
-                }
+                ensureAudioContextRunning();
                 try {
                     source.connect(analyser);
                 } catch (e) {
@@ -400,6 +444,9 @@ export function cleanupLive2D() {
         }
         audioContext = null;
     }
+    analyser = null;
+    dataArray = null;
+    userGestureListenersAttached = false;
     isControlsInitialized = false;
     initAttempts = 0;
 }

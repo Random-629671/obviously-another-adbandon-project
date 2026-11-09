@@ -5,7 +5,9 @@ import { appContext } from '../../../appContext.js';
 export async function updateTokenEstimate() {
     const tokens = await window.electronAPI.getActiveSessionTokenCount();
     const tokenCounter = document.getElementById('token-count');
-    if (tokenCounter) tokenCounter.textContent = `${tokens} tokens`;
+    if (tokenCounter) {
+        tokenCounter.textContent = `${tokens} tokens`;
+    }
 }
 
 export function typeMessage(text, isFirstSegment) {
@@ -94,32 +96,60 @@ export function typeMessage(text, isFirstSegment) {
 
 export function playAudio(audioPath) {
     return new Promise((resolve) => {
-        if (!audioPath) { resolve(); return; }
-        if (chatState.currentAudio) { chatState.currentAudio.pause(); chatState.currentAudio = null; }
+        const src = typeof audioPath === 'string'
+            ? audioPath
+            : (audioPath?.data || audioPath?.audio || null);
 
-        const audio = new Audio(audioPath);
+        if (!src || typeof src !== 'string' || !src.trim()) {
+            resolve();
+            return;
+        }
+
+        if (chatState.currentAudio) {
+            chatState.currentAudio.pause();
+            chatState.currentAudio = null;
+        }
+
+        const audio = new Audio(src);
         chatState.currentAudio = audio;
 
         appContext.syncLive2dMouth(audio);
 
-        audio.onended = () => { chatState.currentAudio = null; resolve(); };
-        audio.onerror = () => resolve();
-        audio.play().catch(() => resolve());
+        const onAudioComplete = () => {
+            chatState.currentAudio = null;
+            resolve();
+        };
+
+        audio.onended = onAudioComplete;
+        audio.onerror = onAudioComplete;
+
+        audio.play().catch((err) => {
+            console.debug("[typeAndAudio] Playback prevented or failed:", err.message);
+            chatState.currentAudio = null;
+            resolve();
+        });
     });
 }
 
 export async function processSegment(messageList) {
+    if (!messageList) {
+        return;
+    }
     const segments = Array.isArray(messageList) ? messageList : [messageList];
     let isFirst = true;
 
     for (const seg of segments) {
+        if (!seg || typeof seg !== 'object') {
+            continue;
+        }
+
         const text = seg.content !== undefined ? seg.content : seg.message;
         const tone = seg.tone || 'friendly';
 
         appContext.triggerLive2DEmotion(tone);
 
         if (seg.type === 'tool_call' || seg.type === 'tool_result') {
-            addChatMessage('bot', seg);
+            addChatMessage(seg);
             continue;
         }
 
@@ -128,9 +158,13 @@ export async function processSegment(messageList) {
             isFirst = false;
 
             try {
-                const audioData = await window.electronAPI.synthesizeSpeech({ message: text, tone });
-                if (audioData) {
-                    await playAudio(audioData);
+                const response = await window.electronAPI.synthesizeSpeech({ message: text, tone });
+                const audioSource = typeof response === 'string'
+                    ? response
+                    : (response?.success && response?.data ? response.data : (response?.audio || null));
+
+                if (audioSource) {
+                    await playAudio(audioSource);
                 }
             } catch (e) {
                 console.warn("Speech synthesis skipped or errored:", e);
