@@ -34,6 +34,15 @@ class StreamBuffer {
         }
     }
 
+    clear() {
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        this.text = "";
+        this.thoughts = "";
+    }
+
     flush() {
         if (this.timer) {
             clearTimeout(this.timer);
@@ -79,12 +88,17 @@ class StreamBuffer {
         }
     }
 
-    destroy() {
+    destroy({ flush = true } = {}) {
         if (this.timer) {
             clearTimeout(this.timer);
             this.timer = null;
         }
-        this.flush();
+        if (flush) {
+            this.flush();
+        } else {
+            this.text = "";
+            this.thoughts = "";
+        }
     }
 }
 

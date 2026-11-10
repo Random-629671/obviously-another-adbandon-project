@@ -5,7 +5,7 @@ const codingManager = require('../../coding/codingManager.js');
 const { estimateSessionTokens } = require('./tokenEstimator.js');
 const { executeSingleTool } = require('./singleToolRunner.js');
 const StreamBuffer = require('./streamBuffer.js');
-const { createEnvelope } = require('../../../utils/core/contracts/envelopeContract.js');
+const { createEnvelope, VALID_EMOTION_TONES } = require('../../../utils/core/contracts/envelopeContract.js');
 
 /**
  * Tách biệt thẻ <think>...</think> ngay tại tầng Services trước khi ghi xuống Session.
@@ -65,7 +65,10 @@ async function runNormalModeStep({
         promptTurns,
         historyTurns,
         (chunk, isThought) => {
-            if (!isSessionActive()) return;
+            if (!isSessionActive() || safeRequestContext.isAborted) {
+                streamBuffer.clear();
+                return;
+            }
             if (isThought) {
                 stepThoughts += chunk;
                 streamBuffer.queueChunk(chunk, true);
@@ -77,9 +80,12 @@ async function runNormalModeStep({
         safeRequestContext
     ));
 
-    streamBuffer.destroy();
+    if (!isSessionActive() || safeRequestContext.isAborted || result?.finishReason === 'abort') {
+        streamBuffer.destroy({ flush: false });
+        return { isAborted: true };
+    }
 
-    if (!isSessionActive()) return { isAborted: true };
+    streamBuffer.destroy({ flush: true });
 
     // Bóc tách suy nghĩ nội dòng nếu LLM sinh thẻ <think> trong dòng văn bản
     if (stepText.includes('<think>')) {
@@ -92,18 +98,25 @@ async function runNormalModeStep({
 
     // Xử lý trường hợp mô hình trả về segments lỗi hoặc văn bản rỗng
     if (result && result.segments && !result.functionCalls && stepText.trim() === "" && stepThoughts.trim() === "") {
-        const standardEnvelopes = result.segments.map(seg => createEnvelope({
-            type: (seg.tone === "thinking" || seg.isThought) ? "thought" : (uiType === "swarm_step" ? "swarm_step" : "text"),
-            content: seg.message || "",
-            tone: seg.tone || "serious",
-            meta: {
-                agentName,
-                agentKey,
-                isChunk: true,
-                isDone: true,
-                isError: Boolean(result.isError || seg.tone === "error")
-            }
-        }));
+        const standardEnvelopes = result.segments.map(seg => {
+            const isThought = Boolean(seg.tone === "thinking" || seg.isThought);
+            const resolvedTone = isThought 
+                ? "thinking" 
+                : (VALID_EMOTION_TONES.includes(seg.tone) ? seg.tone : "serious");
+
+            return createEnvelope({
+                type: isThought ? "thought" : (uiType === "swarm_step" ? "swarm_step" : "text"),
+                content: seg.message || "",
+                tone: resolvedTone,
+                meta: {
+                    agentName,
+                    agentKey,
+                    isChunk: true,
+                    isDone: true,
+                    isError: Boolean(result.isError || seg.tone === "error")
+                }
+            });
+        });
         sendChatMessageToUI(standardEnvelopes, {}, sessionScope);
         const errorText = result.segments.map(s => s.message).join("\n");
         const hasError = Boolean(result.isError || result.segments.some(s => s.tone === "error" || s.isError));
@@ -150,6 +163,10 @@ async function runNormalModeStep({
 
         const continueLoopObj = { value: true };
         for (const call of toolCalls) {
+            if (!isSessionActive() || safeRequestContext.isAborted) {
+                return { isAborted: true, stepText, stepThoughts };
+            }
+
             await executeSingleTool({
                 call,
                 executedToolCalls,
@@ -218,7 +235,9 @@ async function runNeuroModeStep({
         safeRequestContext
     ));
 
-    if (!isSessionActive()) return { isAborted: true };
+    if (!isSessionActive() || safeRequestContext.isAborted || result?.finishReason === 'abort') {
+        return { isAborted: true };
+    }
 
     if (result && result.functionCalls && result.functionCalls.length > 0) {
         const precedingEnvelopes = [];
@@ -226,7 +245,7 @@ async function runNeuroModeStep({
             precedingEnvelopes.push(createEnvelope({
                 type: 'thought',
                 content: result.precedingThoughts.trim(),
-                tone: 'neutral',
+                tone: 'thinking',
                 meta: { isDone: true }
             }));
         }
@@ -265,6 +284,10 @@ async function runNeuroModeStep({
 
         const continueLoopObj = { value: true };
         for (const call of toolCalls) {
+            if (!isSessionActive() || safeRequestContext.isAborted) {
+                return { isAborted: true };
+            }
+
             await executeSingleTool({
                 call,
                 executedToolCalls,
@@ -303,15 +326,22 @@ async function runNeuroModeStep({
 
         const hasError = Boolean(result.isError || filteredSegments.some(seg => seg.tone === "error" || seg.isError));
 
-        const standardEnvelopes = filteredSegments.map(seg => createEnvelope({
-            type: (seg.tone === "thinking" || seg.isThought) ? "thought" : "text",
-            content: seg.message || "",
-            tone: seg.tone || "neutral",
-            meta: {
-                isError: Boolean(seg.tone === "error" || seg.isError),
-                delay: seg.delay
-            }
-        }));
+        const standardEnvelopes = filteredSegments.map(seg => {
+            const isThought = Boolean(seg.tone === "thinking" || seg.isThought);
+            const resolvedTone = isThought 
+                ? "thinking" 
+                : (VALID_EMOTION_TONES.includes(seg.tone) ? seg.tone : "neutral");
+
+            return createEnvelope({
+                type: isThought ? "thought" : "text",
+                content: seg.message || "",
+                tone: resolvedTone,
+                meta: {
+                    isError: Boolean(seg.tone === "error" || seg.isError),
+                    delay: seg.delay
+                }
+            });
+        });
 
         filteredSegments.forEach(seg => {
             if (seg.tone === "thinking" || seg.isThought) {
@@ -386,19 +416,17 @@ async function runToolCallingLoop({
     }
 
     while (continueLoop && loopCount < maxLoops) {
-        if (!isSessionActive()) return { isAborted: true };
+        if (!isSessionActive() || safeRequestContext.isAborted) return { isAborted: true };
 
         let promptTurns = workingTurns;
         if (typeof getPromptTurns === 'function' && loopCount > 0) {
             const dynamicPrompt = getPromptTurns(loopCount);
             if (Array.isArray(dynamicPrompt) && dynamicPrompt.length > 0) {
                 const firstRole = dynamicPrompt[0]?.role;
-                // Chỉ nhận dynamicPrompt khi nó giữ trọn turn bắt đầu (user hoặc system, không phải orphan tool_result)
                 if (firstRole === 'user' || (firstRole === 'system' && !dynamicPrompt[0]?.toolResult)) {
                     promptTurns = dynamicPrompt;
                     workingTurns = [...dynamicPrompt];
                 } else if (workingTurns && workingTurns.length > 0) {
-                    // Ưu tiên tuyệt đối workingTurns đã tích lũy liên tục (User -> Assistant -> Tool)
                     promptTurns = workingTurns;
                 }
             }
@@ -471,6 +499,10 @@ async function runToolCallingLoop({
 
             continueLoop = false;
         }
+    }
+
+    if (!isSessionActive() || safeRequestContext.isAborted) {
+        return { isAborted: true };
     }
 
     const totalTokens = lastUsageTokens || estimateSessionTokens(sessionScope.getTurns());

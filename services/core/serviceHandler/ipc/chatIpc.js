@@ -75,13 +75,16 @@ function registerChatIpc(mainWindow) {
         }
     });
 
-    ipcMain.handle('chat:abort-request', async () => {
-        log.info("IPC invoke 'chat:abort-request'");
+    ipcMain.handle('chat:abort-request', async (event, payload) => {
+        log.info("IPC invoke 'chat:abort-request'", payload);
         let aborted = false;
+
+        const currentSession = chatbotService.getCurrentSession ? chatbotService.getCurrentSession() : null;
+        const targetSessionId = payload?.sessionId || payload?.filename || currentSession?.filename || null;
 
         if (chatbotService && typeof chatbotService.abortRequest === 'function') {
             try {
-                const res = await chatbotService.abortRequest();
+                const res = await chatbotService.abortRequest(targetSessionId);
                 if (res) aborted = true;
             } catch (err) {
                 log.warn("Lỗi khi gọi chatbotService.abortRequest:", err);

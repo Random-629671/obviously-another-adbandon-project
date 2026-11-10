@@ -19,7 +19,8 @@ const DEFAULT_UI_CONSTANTS = Object.freeze({
         transitionDelayMs: 310,
         initDelayMs: 1000,
         localModelUrl: '../data/live2d/model.json',
-        fallbackCdnUrl: 'https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display/test/assets/haru/haru_greeter_t03.model3.json'
+        fallbackCdnUrl: 'https://cdn.jsdelivr.net/gh/guansss/pixi-live2d-display/test/assets/haru/haru_greeter_t03.model3.json',
+        defaultMotionGroup: 'idle'
     }),
     workspace: Object.freeze({
         maxDepth: 4,
@@ -261,4 +262,10 @@ class AppContext {
 }
 
 export const appContext = new AppContext();
+
+/**
+ * @param {string} key
+ * @param {...any} args
+ * @returns {string}
+ */
 export const getString = (key, ...args) => appContext.getString(key, ...args);

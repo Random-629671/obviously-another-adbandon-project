@@ -72,11 +72,11 @@ async function executeSingleTool({
         return;
     }
 
-    // Gửi Tool Call dạng ChatEnvelope chuẩn đến Renderer UI
+    // Gửi Tool Call dạng ChatEnvelope chuẩn đến Renderer UI (content để rỗng, dữ liệu đặt trong meta)
     sendChatMessageToUI([
         createEnvelope({
             type: 'tool_call',
-            content: `[Calling ${toolName}...]`,
+            content: '',
             tone: 'neutral',
             meta: {
                 callId,

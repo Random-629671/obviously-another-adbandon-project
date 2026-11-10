@@ -18,7 +18,17 @@ export function typeMessage(text, isFirstSegment) {
     const multiplier = constants?.typing?.speedMultiplier || 1.2;
 
     return new Promise(resolve => {
-        const activeMsgText = chatState.wrappingbubble?.querySelector('.message-text');
+        if (!chatState.wrappingbubble) {
+            chatState.wrappingbubble = addChatMessage({
+                type: 'text',
+                content: '',
+                meta: { sender: 'bot' }
+            });
+        }
+
+        const activeMsgText = chatState.wrappingbubble?.querySelector('.message-text')
+            || (chatState.wrappingbubble?.classList?.contains('message-text') ? chatState.wrappingbubble : null);
+
         if (!activeMsgText) {
             resolve();
             return;
@@ -148,6 +158,11 @@ export async function processSegment(messageList) {
 
         appContext.triggerLive2DEmotion(tone);
 
+        if (seg.type === 'swarm_step') {
+            addChatMessage(seg);
+            continue;
+        }
+
         if (seg.type === 'tool_call' || seg.type === 'tool_result') {
             addChatMessage(seg);
             continue;
@@ -171,4 +186,6 @@ export async function processSegment(messageList) {
             }
         }
     }
+
+    chatState.wrappingbubble = null;
 }

@@ -33,6 +33,10 @@ class BaseProvider {
         throw new Error("sendMessage() must be implemented by the provider class");
     }
 
+    abort(key = null) {
+        return false;
+    }
+
     async dailySummary(prompt) {
         throw new Error("dailySummary() must be implemented by the provider class");
     }

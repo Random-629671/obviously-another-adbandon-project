@@ -1,6 +1,6 @@
 import { chatState, setStreamingState } from '../chatState.js';
 import { UIElements, addChatMessage, markdownToHTML, addCopyButtons, updateSwarmStreamChunk } from '../../uiMng.js';
-import { updateTokenEstimate } from './typeAndAudio.js';
+import { updateTokenEstimate, playAudio } from './typeAndAudio.js';
 import { appContext, getString } from '../../../appContext.js';
 
 export function requestStreamRender() {
@@ -169,6 +169,9 @@ export function handleStreamingChunk(envelope) {
             chatState.streamUpdateTimeout = null;
         }
 
+        let completedTextToSpeak = "";
+        const toneToSpeak = envelope.tone || meta.tone || "neutral";
+
         if (chatState.streamingBubble) {
             const timeSpan = chatState.streamingBubble.querySelector('.time');
             if (timeSpan) timeSpan.textContent = new Date().toLocaleTimeString();
@@ -195,6 +198,7 @@ export function handleStreamingChunk(envelope) {
                     if (bubble) bubble.style.display = shouldShowBubble ? 'block' : 'none';
                     
                     if (finalContent.trim()) {
+                        completedTextToSpeak = finalContent.trim();
                         activeMsgText.innerHTML = markdownToHTML(finalContent);
                         addCopyButtons(activeMsgText);
                         activeMsgText.style.display = 'block';
@@ -220,6 +224,24 @@ export function handleStreamingChunk(envelope) {
                 } else {
                     thoughtContainer.style.display = 'none';
                 }
+            }
+        }
+
+        if (completedTextToSpeak) {
+            appContext.triggerLive2DEmotion(toneToSpeak);
+            if (window.electronAPI?.synthesizeSpeech) {
+                window.electronAPI.synthesizeSpeech({ message: completedTextToSpeak, tone: toneToSpeak })
+                    .then(async (response) => {
+                        const audioSource = typeof response === 'string'
+                            ? response
+                            : (response?.success && response?.data ? response.data : (response?.audio || null));
+                        if (audioSource) {
+                            await playAudio(audioSource);
+                        }
+                    })
+                    .catch((err) => {
+                        console.debug("[streamRenderer] Speech synthesis skipped or failed:", err.message);
+                    });
             }
         }
 

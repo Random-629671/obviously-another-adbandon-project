@@ -9,7 +9,10 @@ export function renderToolCallBubble({ payload, sender, turnIndex, timestamp, ta
         if (turnIndex !== null) parentNode.dataset.index = turnIndex;
     }
 
-    if (typeof payload.content === 'string' && payload.content.trim() && payload.content.trim() !== '...' && payload.content.trim() !== '[Calling tool...]') {
+    const rawContent = typeof payload.content === 'string' ? payload.content.trim() : '';
+    const isCallingPlaceholder = rawContent === '' || rawContent === '...' || /^\[Calling .+?\.\.\.\]$/.test(rawContent);
+
+    if (rawContent && !isCallingPlaceholder) {
         const textBubble = document.createElement('div');
         textBubble.className = 'chat-bubble';
         textBubble.style.marginBottom = '6px';

@@ -6,6 +6,8 @@ const fileManager = require('../../utils/core/fileMng.js');
 const log = require('../../utils/core/logger.js');
 const path = require('path');
 
+const activeRequestContexts = new Map();
+
 async function sendMessage(message, isSystem = false) {
     const targetFilename = (typeof message === 'object' && message !== null)
         ? (message.sessionFilename || message.filename || null)
@@ -47,14 +49,53 @@ async function sendMessage(message, isSystem = false) {
     const sessionScope = currentSession;
     const apiInstance = stateFacade.getApi();
 
-    return orchestrator.sendMessage({
-        message,
-        isSystem,
-        sessionScope,
-        api: apiInstance,
-        uiCallback: null,
-        sendChatMessageToUI: stateFacade.sendChatMessageToUI
-    });
+    const sessionKey = currentSession.filename || 'activeSession';
+    const requestContext = { isAborted: false, sessionId: sessionKey };
+    activeRequestContexts.set(sessionKey, requestContext);
+    activeRequestContexts.set('current', requestContext);
+
+    try {
+        return await orchestrator.sendMessage({
+            message,
+            isSystem,
+            sessionScope,
+            api: apiInstance,
+            uiCallback: null,
+            sendChatMessageToUI: stateFacade.sendChatMessageToUI,
+            requestContext
+        });
+    } finally {
+        activeRequestContexts.delete(sessionKey);
+        if (activeRequestContexts.get('current') === requestContext) {
+            activeRequestContexts.delete('current');
+        }
+    }
+}
+
+async function abortRequest(sessionId = null) {
+    log.info(`[ServiceHandler] abortRequest called for session: ${sessionId || 'all/active'}`);
+    let aborted = false;
+
+    if (sessionId && activeRequestContexts.has(sessionId)) {
+        const ctx = activeRequestContexts.get(sessionId);
+        if (ctx) ctx.isAborted = true;
+        activeRequestContexts.delete(sessionId);
+        aborted = true;
+    } else {
+        for (const ctx of activeRequestContexts.values()) {
+            ctx.isAborted = true;
+            aborted = true;
+        }
+        activeRequestContexts.clear();
+    }
+
+    const apiInstance = stateFacade.getApi();
+    if (apiInstance && typeof apiInstance.abort === 'function') {
+        const apiAborted = apiInstance.abort(sessionId);
+        if (apiAborted) aborted = true;
+    }
+
+    return aborted;
 }
 
 async function rerunTurn(filename, turnIndex) {
@@ -73,6 +114,7 @@ module.exports = {
     initializeService: stateFacade.initializeService,
     getApi: stateFacade.getApi,
     sendMessage,
+    abortRequest,
     summarizeAndAnalyze: contextSynthesizer.summarizeAndAnalyze,
     registerUICallback: stateFacade.registerUICallback,
     setActiveSession: stateFacade.setActiveSession,

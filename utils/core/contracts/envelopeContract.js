@@ -28,7 +28,8 @@ const VALID_EMOTION_TONES = Object.freeze([
     'serious',
     'flirty',
     'comforting',
-    'frustrated'
+    'frustrated',
+    'thinking'
 ]);
 
 /**

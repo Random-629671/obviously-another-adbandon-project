@@ -26,6 +26,7 @@ class OpenAICompatibleProvider extends BaseProvider {
         this.capacity = {};
         this.state = null;
         this.useStrictSummarySchema = false;
+        this.activeControllers = new Map();
     }
 
     async init(config, state, toolList) {
@@ -52,6 +53,47 @@ class OpenAICompatibleProvider extends BaseProvider {
             );
         }
         return "";
+    }
+
+    abort(key = null) {
+        log.info(`[${this.providerName}] abort requested for key: ${key || 'all'}`);
+        if (!key) {
+            let abortedAny = false;
+            for (const [k, ctrl] of this.activeControllers.entries()) {
+                try {
+                    ctrl.abort();
+                    abortedAny = true;
+                } catch (err) {
+                    log.warn(`[${this.providerName}] Failed to abort controller for ${k}:`, err);
+                }
+            }
+            this.activeControllers.clear();
+            return abortedAny;
+        }
+
+        const controller = this.activeControllers.get(key);
+        if (controller) {
+            try {
+                controller.abort();
+            } catch (err) {
+                log.warn(`[${this.providerName}] Failed to abort controller for ${key}:`, err);
+            }
+            this.activeControllers.delete(key);
+            return true;
+        }
+
+        if (this.activeControllers.has('current')) {
+            const currentCtrl = this.activeControllers.get('current');
+            try {
+                currentCtrl.abort();
+            } catch (err) {
+                log.warn(`[${this.providerName}] Failed to abort fallback current controller:`, err);
+            }
+            this.activeControllers.delete('current');
+            return true;
+        }
+
+        return false;
     }
 
     async sendMessage(prompt, historyTurns = [], onChunk = null, options = {}) {
@@ -107,6 +149,10 @@ class OpenAICompatibleProvider extends BaseProvider {
             payload.stream = true;
         }
 
+        const reqKey = safeOptions.sessionId || safeOptions.requestId || safeOptions.requestContext?.sessionId || 'current';
+        const controller = new AbortController();
+        this.activeControllers.set(reqKey, controller);
+
         try {
             const res = await fetch(`${this.baseURL}/chat/completions`, {
                 method: "POST",
@@ -114,7 +160,8 @@ class OpenAICompatibleProvider extends BaseProvider {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${this.apiKey}`
                 },
-                body: JSON.stringify(payload)
+                body: JSON.stringify(payload),
+                signal: controller.signal
             });
 
             if (!res.ok) throw new Error(`HTTP Error ${res.status}: ${await res.text()}`);
@@ -289,8 +336,28 @@ class OpenAICompatibleProvider extends BaseProvider {
             turnResult.raw = data;
             return turnResult;
         } catch (error) {
+            const isAborted = error.name === 'AbortError' || 
+                              controller.signal.aborted || 
+                              Boolean(safeOptions.isAborted) || 
+                              Boolean(safeOptions.requestContext?.isAborted);
+
+            if (isAborted) {
+                log.info(`[${this.providerName}] Request aborted by user (key: ${reqKey}).`);
+                return createProviderTurnResult({
+                    text: "",
+                    thoughts: "",
+                    tone: "neutral",
+                    toolCalls: [],
+                    rawResponse: null,
+                    usage: createTokenUsage({}),
+                    finishReason: 'abort'
+                });
+            }
+
             log.alert(`Error sending message to ${this.providerName}`, error);
             throw error;
+        } finally {
+            this.activeControllers.delete(reqKey);
         }
     }
 

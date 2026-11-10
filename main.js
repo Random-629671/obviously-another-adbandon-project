@@ -17,7 +17,8 @@ function createWindow() {
             nodeIntegration: false,
             contextIsolation: true,
             webSecurity: true,
-            sandbox: false
+            sandbox: false,
+            backgroundThrottling: false
         }
     });
 

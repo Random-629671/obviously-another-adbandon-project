@@ -5,7 +5,7 @@
  */
 
 /**
- * @typedef {'neutral' | 'friendly' | 'excited' | 'curious' | 'playful' | 'empathetic' | 'encouraging' | 'serious' | 'flirty' | 'comforting' | 'frustrated'} EmotionTone
+ * @typedef {'neutral' | 'friendly' | 'excited' | 'curious' | 'playful' | 'empathetic' | 'encouraging' | 'serious' | 'flirty' | 'comforting' | 'frustrated' | 'thinking'} EmotionTone
  */
 
 /**

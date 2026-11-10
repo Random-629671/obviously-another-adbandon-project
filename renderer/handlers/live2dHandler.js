@@ -169,6 +169,19 @@ function setupControlsAndDragging(container) {
     setupDraggableWidget(container);
 }
 
+function handleVisibilityChange() {
+    if (!document.hidden && app && currentLive2DModel) {
+        adjustModelScaleAndPosition();
+        if (app.renderer) {
+            try {
+                app.renderer.render(app.stage);
+            } catch (renderErr) {
+                console.debug("[Live2D] Re-render on visibility change failed:", renderErr.message);
+            }
+        }
+    }
+}
+
 export async function initLive2D() {
     const container = document.getElementById('live2d-container');
     const canvas = document.getElementById('live2d-canvas');
@@ -239,6 +252,9 @@ export async function initLive2D() {
 
             window.removeEventListener('resize', adjustModelScaleAndPosition);
             window.addEventListener('resize', adjustModelScaleAndPosition);
+
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            document.addEventListener('visibilitychange', handleVisibilityChange);
 
             currentLive2DModel.on('update', () => {
                 if (currentLive2DModel.internalModel && currentLive2DModel.internalModel.coreModel) {
@@ -366,10 +382,16 @@ export function registerAudioForLipSync(audioElement) {
         let animationFrameId = null;
 
         if (!connectedAudioElements.has(audioElement)) {
-            const source = audioContext.createMediaElementSource(audioElement);
-            source.connect(analyser);
-            analyser.connect(audioContext.destination);
-            connectedAudioElements.add(audioElement);
+            let source = null;
+            try {
+                source = audioContext.createMediaElementSource(audioElement);
+                source.connect(analyser);
+                analyser.connect(audioContext.destination);
+                connectedAudioElements.add(audioElement);
+            } catch (sourceErr) {
+                console.debug("[Live2D LipSync] MediaElementSource creation skipped/failed:", sourceErr.message);
+                return;
+            }
 
             const cleanupConnection = () => {
                 if (animationFrameId) {
@@ -462,34 +484,95 @@ export function registerAudioForLipSync(audioElement) {
 export function triggerLive2DEmotion(tone) {
     if (!currentLive2DModel) return;
 
-    const constants = appContext.getProjectConstants();
-    const expressionMap = constants?.live2d?.expressionMap;
-    const motionMap = constants?.live2d?.motionMap;
+    try {
+        const constants = appContext.getProjectConstants();
+        const expressionMap = constants?.live2d?.expressionMap;
+        const motionMap = constants?.live2d?.motionMap;
 
-    if (!expressionMap || !motionMap) {
-        console.debug("[live2dHandler.js] Centralized emotion/motion mappings are missing.");
-        return;
-    }
+        const effectiveTone = tone || 'neutral';
+        const expName = expressionMap ? (expressionMap[effectiveTone] || expressionMap['neutral'] || effectiveTone) : effectiveTone;
 
-    const expName = expressionMap[tone] || tone;
-    if (currentLive2DModel.expressionManager) {
-        currentLive2DModel.expressionManager.setExpression(expName)
-            .catch(() => {
-                const fallbackIndices = constants?.live2d?.expressionFallbackMap;
-                if (fallbackIndices && fallbackIndices[tone] !== undefined) {
-                    currentLive2DModel.expression(fallbackIndices[tone]);
+        if (currentLive2DModel.expressionManager) {
+            const expDefinitions = currentLive2DModel.expressionManager.definitions;
+            let targetExp = expName;
+
+            if (Array.isArray(expDefinitions) && expDefinitions.length > 0) {
+                const exists = expDefinitions.some((def, index) => {
+                    if (typeof def === 'string') return def === expName;
+                    if (typeof def === 'object' && def !== null) {
+                        return def.name === expName || def.Name === expName || def.id === expName || def.file === expName || String(index) === String(expName);
+                    }
+                    return false;
+                });
+
+                if (!exists) {
+                    const fallbackExpName = expressionMap?.['neutral'] || 'neutral';
+                    const fallbackExists = expDefinitions.some((def, index) => {
+                        if (typeof def === 'string') return def === fallbackExpName;
+                        if (typeof def === 'object' && def !== null) {
+                            return def.name === fallbackExpName || def.Name === fallbackExpName || def.id === fallbackExpName || def.file === fallbackExpName;
+                        }
+                        return false;
+                    });
+                    targetExp = fallbackExists ? fallbackExpName : (expDefinitions[0]?.name || expDefinitions[0]?.Name || 0);
                 }
-            });
-    }
+            }
 
-    const motionGroup = motionMap[tone];
-    if (motionGroup && currentLive2DModel.internalModel && currentLive2DModel.internalModel.motionManager) {
-        currentLive2DModel.motion(motionGroup);
+            currentLive2DModel.expressionManager.setExpression(targetExp)
+                .catch(() => {
+                    const fallbackIndices = constants?.live2d?.expressionFallbackMap;
+                    if (fallbackIndices && fallbackIndices[effectiveTone] !== undefined) {
+                        try {
+                            currentLive2DModel.expression(fallbackIndices[effectiveTone]);
+                        } catch (e) {
+                            console.debug("[Live2D] Expression index fallback failed:", e.message);
+                        }
+                    } else if (fallbackIndices && fallbackIndices['neutral'] !== undefined) {
+                        try {
+                            currentLive2DModel.expression(fallbackIndices['neutral']);
+                        } catch (e) {
+                            console.debug("[Live2D] Neutral expression fallback failed:", e.message);
+                        }
+                    }
+                });
+        }
+
+        const motionManager = currentLive2DModel.internalModel?.motionManager;
+        if (motionManager) {
+            const motionDefinitions = motionManager.definitions;
+            let targetMotionGroup = motionMap ? (motionMap[effectiveTone] || motionMap['neutral']) : null;
+
+            if (motionDefinitions && targetMotionGroup) {
+                const groupExists = Array.isArray(motionDefinitions[targetMotionGroup])
+                    ? motionDefinitions[targetMotionGroup].length > 0
+                    : Boolean(motionDefinitions[targetMotionGroup]);
+
+                if (!groupExists) {
+                    const defaultGroup = motionMap?.['neutral'] || constants?.live2d?.defaultMotionGroup || 'idle';
+                    const defaultExists = Array.isArray(motionDefinitions[defaultGroup])
+                        ? motionDefinitions[defaultGroup].length > 0
+                        : Boolean(motionDefinitions[defaultGroup]);
+                    targetMotionGroup = defaultExists ? defaultGroup : null;
+                }
+            }
+
+            if (targetMotionGroup) {
+                try {
+                    currentLive2DModel.motion(targetMotionGroup);
+                } catch (motionErr) {
+                    console.debug("[Live2D] Motion execution fallback failed:", motionErr.message);
+                }
+            }
+        }
+    } catch (err) {
+        console.debug("[Live2D] triggerLive2DEmotion error suppressed:", err.message);
     }
 }
 
 export function cleanupLive2D() {
     window.removeEventListener('resize', adjustModelScaleAndPosition);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+
     if (app) {
         try {
             app.destroy(true, { children: true, texture: true, baseTexture: true });
