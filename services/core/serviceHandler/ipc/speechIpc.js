@@ -30,7 +30,8 @@ function registerSpeechIpc() {
         log.debug(`IPC invoke 'synthesize-speech': ${JSON.stringify(segment)}`);
         
         const liveConfig = await getEffectiveConfig();
-        if (liveConfig?.tts?.enabled === false) {
+        const isTtsEnabled = liveConfig?.tts?.enabled === true;
+        if (!isTtsEnabled) {
             log.info("TTS skipped - currently disabled in configuration.");
             return {
                 success: false,
@@ -87,8 +88,9 @@ function registerSpeechIpc() {
         log.debug("IPC invoke 'transcribe-audio'");
         
         const liveConfig = await getEffectiveConfig();
-        if (liveConfig?.stt?.enabled === false) {
-            log.warn("STT skipped - currently disabled in configuration.");
+        const isSttEnabled = liveConfig?.stt?.enabled === true;
+        if (!isSttEnabled) {
+            log.info("STT skipped - currently disabled in configuration.");
             return {
                 success: false,
                 enabled: false,

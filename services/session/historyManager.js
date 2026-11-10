@@ -29,6 +29,112 @@ function sanitizeSessionTurns(turns) {
     return { result: sanitized, mutated: sanitized.length !== turns.length };
 }
 
+async function reconcileHistoryIndex() {
+    try {
+        const indexData = await fileManager.getHistoryIndex();
+        if (!indexData) return null;
+
+        let mutated = false;
+
+        let existingFilesSet = null;
+        if (typeof fileManager.getHistorySessions === 'function') {
+            try {
+                const sessionFiles = await fileManager.getHistorySessions();
+                if (Array.isArray(sessionFiles)) {
+                    existingFilesSet = new Set(sessionFiles.map(f => path.basename(f)));
+                }
+            } catch (e) {
+                log.warn("[HistoryManager] Không thể lấy danh sách sessions từ getHistorySessions:", e);
+            }
+        }
+
+        const checkFileExists = async (fname) => {
+            if (existingFilesSet) {
+                return existingFilesSet.has(path.basename(fname));
+            }
+            try {
+                const data = await fileManager.readHistorySession(fname);
+                return Boolean(data);
+            } catch {
+                return false;
+            }
+        };
+
+        // 1. Đối soát codingRoot
+        if (Array.isArray(indexData.codingRoot)) {
+            const validCodingRoot = [];
+            for (const file of indexData.codingRoot) {
+                const exists = await checkFileExists(file);
+                if (exists) {
+                    validCodingRoot.push(file);
+                } else {
+                    log.warn(`[HistoryManager] Loại bỏ coding session ma khỏi index: ${file}`);
+                    mutated = true;
+                    if (indexData.codingMetadata && indexData.codingMetadata[file]) {
+                        delete indexData.codingMetadata[file];
+                    }
+                }
+            }
+            indexData.codingRoot = validCodingRoot;
+        }
+
+        // 2. Dọn codingMetadata mồ côi
+        if (indexData.codingMetadata) {
+            for (const file of Object.keys(indexData.codingMetadata)) {
+                if (Array.isArray(indexData.codingRoot) && !indexData.codingRoot.includes(file)) {
+                    delete indexData.codingMetadata[file];
+                    mutated = true;
+                }
+            }
+        }
+
+        // 3. Đối soát root (chat session thường)
+        if (Array.isArray(indexData.root)) {
+            const validRoot = [];
+            for (const file of indexData.root) {
+                const exists = await checkFileExists(file);
+                if (exists) {
+                    validRoot.push(file);
+                } else {
+                    log.warn(`[HistoryManager] Loại bỏ chat session ma khỏi index: ${file}`);
+                    mutated = true;
+                    if (indexData.titles && indexData.titles[file]) {
+                        delete indexData.titles[file];
+                    }
+                }
+            }
+            indexData.root = validRoot;
+        }
+
+        // 4. Đối soát mảng sessions (nếu có)
+        if (Array.isArray(indexData.sessions)) {
+            const validSessions = [];
+            for (const item of indexData.sessions) {
+                const fname = typeof item === 'string' ? item : item?.filename;
+                if (!fname) continue;
+                const exists = await checkFileExists(fname);
+                if (exists) {
+                    validSessions.push(item);
+                } else {
+                    log.warn(`[HistoryManager] Loại bỏ mục ma trong sessions index: ${fname}`);
+                    mutated = true;
+                }
+            }
+            indexData.sessions = validSessions;
+        }
+
+        if (mutated) {
+            await fileManager.saveHistoryIndex(indexData);
+            log.info("[HistoryManager] Đã làm sạch và lưu lại historyIndex thành công.");
+        }
+
+        return indexData;
+    } catch (error) {
+        log.alert("[HistoryManager] Lỗi khi đối soát historyIndex:", error);
+        return fileManager.getHistoryIndex();
+    }
+}
+
 async function branchSession(filename, turnIndex) {
     log.info(`Branching session: ${filename} up to turn index ${turnIndex}`);
     try {
@@ -244,6 +350,17 @@ async function createCodingSession(meta = {}) {
 
 async function updateCodingMetadata({ filename, title, allowedDir, note, systemPrompt }) {
     try {
+        if (!filename) {
+            return { success: false, error: "Tên tệp không hợp lệ." };
+        }
+
+        // Kiểm tra tồn tại vật lý trước khi cập nhật
+        const sessionData = await fileManager.readHistorySession(filename);
+        if (!sessionData) {
+            log.warn(`[HistoryManager] Bỏ qua updateCodingMetadata vì tệp không tồn tại: ${filename}`);
+            return { success: false, error: `Phiên '${filename}' không tồn tại trên đĩa.` };
+        }
+
         const indexData = await fileManager.getHistoryIndex();
         if (!indexData.codingMetadata) indexData.codingMetadata = {};
         if (!indexData.codingMetadata[filename]) indexData.codingMetadata[filename] = {};
@@ -257,17 +374,14 @@ async function updateCodingMetadata({ filename, title, allowedDir, note, systemP
 
         await fileManager.saveHistoryIndex(indexData);
 
-        const sessionData = await fileManager.readHistorySession(filename);
-        if (sessionData) {
-            if (title !== undefined) sessionData.title = title;
-            if (allowedDir !== undefined) sessionData.allowedDir = allowedDir;
-            if (note !== undefined) sessionData.note = note;
-            if (systemPrompt !== undefined) {
-                sessionData.systemPrompt = systemPrompt;
-                sessionData.systemInstruction = systemPrompt;
-            }
-            await fileManager.writeHistorySession(filename, sessionData);
+        if (title !== undefined) sessionData.title = title;
+        if (allowedDir !== undefined) sessionData.allowedDir = allowedDir;
+        if (note !== undefined) sessionData.note = note;
+        if (systemPrompt !== undefined) {
+            sessionData.systemPrompt = systemPrompt;
+            sessionData.systemInstruction = systemPrompt;
         }
+        await fileManager.writeHistorySession(filename, sessionData);
 
         return { success: true };
     } catch (error) {
@@ -278,6 +392,7 @@ async function updateCodingMetadata({ filename, title, allowedDir, note, systemP
 
 module.exports = {
     sanitizeSessionTurns,
+    reconcileHistoryIndex,
     branchSession,
     deleteTurn,
     editTurn,

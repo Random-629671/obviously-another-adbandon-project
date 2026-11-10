@@ -5,6 +5,7 @@ const configStore = require('../../../../utils/core/storage/configStore.js');
 const { syncRuntimeConfig } = require('../../../../utils/mcp/internal/runtimeConfig.js');
 const mcpHandler = require('../../mcpHandler.js');
 const stateManager = require('../../../session/stateManager.js');
+const fileManager = require('../../../../utils/core/fileMng.js');
 
 function registerCodingIpc(mainWindow) {
     ipcMain.handle('select-directory', async () => {
@@ -24,6 +25,9 @@ function registerCodingIpc(mainWindow) {
 
     ipcMain.handle('update-coding-metadata', async (event, payload) => {
         log.debug("IPC invoke 'update-coding-metadata'");
+        if (!payload || !payload.filename) {
+            return { success: false, error: "Missing filename" };
+        }
         return historyManager.updateCodingMetadata(payload);
     });
 
@@ -34,6 +38,15 @@ function registerCodingIpc(mainWindow) {
         const safePath = isActive ? (workspace_path || "") : "";
 
         try {
+            // Kiểm tra tính hợp lệ của tệp phiên nếu có truyền filename
+            if (filename) {
+                const sessionData = await fileManager.readHistorySession(filename);
+                if (!sessionData) {
+                    log.warn(`[CodingIPC] Bỏ qua update-workspace-settings vì tệp phiên không tồn tại: ${filename}`);
+                    return { success: false, error: `Phiên làm việc '${filename}' không tồn tại trên đĩa.` };
+                }
+            }
+
             // 1. Cập nhật đĩa atomic qua configStore
             const configResult = await configStore.updateConfig({
                 coding_mode_active: isActive,

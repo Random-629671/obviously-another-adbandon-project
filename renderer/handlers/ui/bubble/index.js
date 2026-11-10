@@ -21,9 +21,13 @@ export function addChatMessage(envelope, ...legacyArgs) {
         const agentKey = payload.meta.agentKey || `history_${index}_${agentName}`;
         const textToDisplay = payload.content || "";
         const agentThoughts = payload.meta.thoughts || thoughts || "";
+        const isStepDone = Boolean(payload.meta.isStepDone || payload.meta.status === 'completed' || payload.meta.isDone);
+        const isCancelled = Boolean(payload.meta.isCancelled || payload.meta.status === 'cancelled');
 
-        if (textToDisplay || agentThoughts) {
-            createSwarmBox(agentName, agentKey, 'completed', textToDisplay, agentThoughts, index, timestamp);
+        const swarmStatus = isCancelled ? 'cancelled' : 'completed';
+
+        if (isStepDone || isCancelled || textToDisplay || agentThoughts) {
+            createSwarmBox(agentName, agentKey, swarmStatus, textToDisplay, agentThoughts, index, timestamp);
         }
         return null;
     }

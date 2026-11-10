@@ -1,13 +1,15 @@
 {
-  "version": "Sample 1.0.0",
-  "model": "model.moc",
-  "textures": [],
-  "layout": {
-    "center_x": 0,
-    "center_y": 0,
-    "width": 2
-  },
-  "hit_areas": [],
-  "expressions": [],
-  "motions": {}
+    "version": "1.0.0",
+    "model": "model.moc",
+    "textures": [
+        "textures/texture_00.png"
+    ],
+    "layout": {
+        "center_x": 0,
+        "center_y": 0,
+        "width": 2
+    },
+    "hit_areas": [],
+    "expressions": [],
+    "motions": {}
 }

@@ -3,6 +3,7 @@ const agentManager = require('./agentManager.js');
 const { runToolCallingLoop } = require('../core/orchestrator/toolExecutor.js');
 const { buildPromptTurnsFromSlice } = require('./swarmTurnBuilder.js');
 const { getSwarmStepPrompt, getSwarmConsolidatorReportPrompt } = require('../../data/prompt/promptPart/swarmPrompts.js');
+const { createEnvelope } = require('../../utils/core/contracts/envelopeContract.js');
 
 /**
  * Thực thi Swarm theo kịch bản tuyến tính từng bước
@@ -69,6 +70,19 @@ async function executeStructuredSwarm({
 
         if (!isStepActive()) return;
 
+        sendChatMessageToUI([
+            createEnvelope({
+                type: 'swarm_step',
+                content: '',
+                tone: 'neutral',
+                meta: {
+                    isStepDone: true,
+                    agentName: agentConfig.name,
+                    agentKey: agentBoxKey
+                }
+            })
+        ], {}, sessionScope);
+
         let cleanAgentText = (stepResult.accumulatedText || "").replace(/\[Calling tool\.\.\.\]/g, "").trim();
         if (!cleanAgentText && stepResult.toolOutputsSummary?.length > 0) {
             cleanAgentText = `Đã thực thi các công cụ:\n- ` + stepResult.toolOutputsSummary.join("\n- ");
@@ -91,6 +105,13 @@ async function executeStructuredSwarm({
 
     const finalPrompt = getSwarmConsolidatorReportPrompt(mainAgentConfig, swarmQueryCleaned, subAgentResponses);
 
+    const mainAgentBoxKey = `${mainAgentKey}_${steps.length}`;
+    const managerSwarmMetadata = {
+        isSwarmInternal: true,
+        agentName: mainAgentConfig.name || "Manager Agent",
+        agentKey: mainAgentBoxKey
+    };
+
     const mainRequestContext = {
         systemInstructionOverride: mainAgentPrompt,
         activeAgentKey: mainAgentKey,
@@ -104,8 +125,7 @@ async function executeStructuredSwarm({
         finalPrompt
     );
 
-    // Main Agent/Manager chạy không gắn isSwarmInternal để lưu thành Turn chính thức
-    await runToolCallingLoop({
+    const managerResult = await runToolCallingLoop({
         sessionScope,
         api,
         sendChatMessageToUI,
@@ -113,12 +133,58 @@ async function executeStructuredSwarm({
         historyTurns,
         maxLoops: 5,
         chatMode: "normal",
-        uiType: "text",
+        swarmMetadata: managerSwarmMetadata,
+        uiType: "swarm_step",
         agentConfig: mainAgentConfig,
         autoCommitHooks: true,
         isSessionActive: isStepActive,
         requestContext: mainRequestContext
     });
+
+    if (!isStepActive()) return;
+
+    sendChatMessageToUI([
+        createEnvelope({
+            type: 'swarm_step',
+            content: '',
+            tone: 'neutral',
+            meta: {
+                isStepDone: true,
+                agentName: mainAgentConfig.name || "Manager Agent",
+                agentKey: mainAgentBoxKey
+            }
+        })
+    ], {}, sessionScope);
+
+    let consolidatedText = (managerResult?.accumulatedText || "").replace(/\[Calling tool\.\.\.\]/g, "").trim();
+    if (!consolidatedText && managerResult?.toolOutputsSummary?.length > 0) {
+        consolidatedText = `Đã hoàn thành các thao tác:\n- ` + managerResult.toolOutputsSummary.join("\n- ");
+    }
+    if (!consolidatedText) {
+        consolidatedText = "Đã hoàn thành quy trình Swarm và tổng hợp kết quả.";
+    }
+
+    sendChatMessageToUI([
+        createEnvelope({
+            type: 'text',
+            content: consolidatedText,
+            tone: 'neutral',
+            meta: {
+                sender: 'bot',
+                isSwarmInternal: false
+            }
+        })
+    ], {}, sessionScope);
+
+    await sessionScope.addTurn("model", consolidatedText, false, [], null, null, {
+        isSwarmInternal: false,
+        agentName: mainAgentConfig.name || "Manager Agent",
+        type: "text"
+    });
+
+    if (typeof sessionScope.flushImmediately === 'function') {
+        sessionScope.flushImmediately();
+    }
 }
 
 module.exports = {

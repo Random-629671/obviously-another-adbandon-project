@@ -2,6 +2,7 @@ const log = require('../../utils/core/logger.js');
 const agentManager = require('./agentManager.js');
 const { runToolCallingLoop } = require('../core/orchestrator/toolExecutor.js');
 const { mapTurnsToPromptFormat } = require('./swarmTurnBuilder.js');
+const { createEnvelope } = require('../../utils/core/contracts/envelopeContract.js');
 
 /**
  * Điều phối vòng lặp thảo luận tự do giữa các đặc vụ cho đến khi đồng thuận
@@ -93,6 +94,19 @@ async function executeUnstructuredSwarm({
 
             if (!isDiscussionActive()) return;
 
+            sendChatMessageToUI([
+                createEnvelope({
+                    type: 'swarm_step',
+                    content: '',
+                    tone: 'neutral',
+                    meta: {
+                        isStepDone: true,
+                        agentName: `${agentConfig.name} (Vòng ${round + 1})`,
+                        agentKey: agentBoxKey
+                    }
+                })
+            ], {}, sessionScope);
+
             const fullAgentText = agentResult.accumulatedText || "";
 
             discussionHistory.push({
@@ -119,23 +133,82 @@ async function executeUnstructuredSwarm({
     });
     consolidatedReport += `------------------------------------\nHãy dựa trên báo cáo thảo luận của nhóm đặc vụ trên để đưa ra câu trả lời hoàn thiện cuối cùng cho người dùng.`;
 
+    const mainAgentKey = flowConfig.main_agent || "manager";
+    const mainAgentConfig = await agentManager.getAgent(mainAgentKey);
+    const mainAgentPrompt = await agentManager.getAgentSystemPrompt(mainAgentKey);
+
+    const managerBoxKey = `${mainAgentKey}_unstructured_summary`;
+    const managerSwarmMetadata = {
+        isSwarmInternal: true,
+        agentName: mainAgentConfig.name || "Manager Agent",
+        agentKey: managerBoxKey
+    };
+
+    const managerRequestContext = {
+        systemInstructionOverride: mainAgentPrompt,
+        activeAgentKey: mainAgentKey,
+        abortSignal
+    };
+
     const userConsolidatedTurn = { role: "user", text: consolidatedReport };
 
-    await runToolCallingLoop({
+    const managerResult = await runToolCallingLoop({
         sessionScope,
         api,
         sendChatMessageToUI,
         getPromptTurns: [userConsolidatedTurn],
         historyTurns: cleanHistoryTurns,
-        maxLoops: 1,
+        maxLoops: 3,
         chatMode: "normal",
-        uiType: "text",
+        swarmMetadata: managerSwarmMetadata,
+        uiType: "swarm_step",
+        agentConfig: mainAgentConfig,
         autoCommitHooks: false,
         isSessionActive: isDiscussionActive,
-        requestContext: {
-            abortSignal
-        }
+        requestContext: managerRequestContext
     });
+
+    if (!isDiscussionActive()) return;
+
+    sendChatMessageToUI([
+        createEnvelope({
+            type: 'swarm_step',
+            content: '',
+            tone: 'neutral',
+            meta: {
+                isStepDone: true,
+                agentName: mainAgentConfig.name || "Manager Agent",
+                agentKey: managerBoxKey
+            }
+        })
+    ], {}, sessionScope);
+
+    let finalContent = (managerResult?.accumulatedText || "").replace(/\[Calling tool\.\.\.\]/g, "").trim();
+    if (!finalContent) {
+        finalContent = "Đã hoàn thành thảo luận và tổng hợp ý kiến từ nhóm đặc vụ.";
+    }
+
+    sendChatMessageToUI([
+        createEnvelope({
+            type: 'text',
+            content: finalContent,
+            tone: 'neutral',
+            meta: {
+                sender: 'bot',
+                isSwarmInternal: false
+            }
+        })
+    ], {}, sessionScope);
+
+    await sessionScope.addTurn("model", finalContent, false, [], null, null, {
+        isSwarmInternal: false,
+        agentName: mainAgentConfig.name || "Manager Agent",
+        type: "text"
+    });
+
+    if (typeof sessionScope.flushImmediately === 'function') {
+        sessionScope.flushImmediately();
+    }
 }
 
 module.exports = {

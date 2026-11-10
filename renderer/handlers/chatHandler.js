@@ -22,6 +22,7 @@ export function clearChatQueue() {
 function handleBotError(rawMessage, meta) {
     const activeFilename = appContext.getActiveFilename();
     if (meta?.filename && activeFilename && meta.filename !== activeFilename) {
+        console.warn(`[chatHandler] Nhận bot error cho phiên '${meta.filename}' (phiên đang mở: '${activeFilename}'):`, rawMessage);
         return;
     }
 
@@ -159,7 +160,15 @@ export async function initChat() {
             return;
         }
 
+        // Xử lý sự không khớp session filename
         if (meta?.filename && activeFilename && meta.filename !== activeFilename) {
+            console.warn(`[chatHandler] Nhận phản hồi cho phiên '${meta.filename}' trong khi giao diện đang mở '${activeFilename}'.`);
+            const placeholderEl = /** @type {any} */ (chatState.wrappingbubble);
+            if (placeholderEl && placeholderEl.dataset?.isPlaceholder === "true") {
+                placeholderEl.remove();
+                chatState.wrappingbubble = null;
+                setStreamingState(false);
+            }
             return;
         }
 

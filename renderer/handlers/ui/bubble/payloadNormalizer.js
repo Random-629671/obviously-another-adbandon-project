@@ -49,8 +49,11 @@ export function normalizePayload(envelope, ...legacyArgs) {
         ? { ...normalizedSource.meta }
         : {};
 
-    const isError = Boolean(type === 'error' || meta.isError === true || meta.type === 'error' || content.startsWith('[ERROR]'));
-    const resolvedType = isError ? 'error' : type;
+    const isError = Boolean(type === 'error' || meta.isError === true || meta.type === 'error' || (typeof content === 'string' && content.startsWith('[ERROR]')));
+
+    // Bảo toàn kiểu envelope đặc thù: Không bao giờ ép 'tool_result', 'tool_call', 'swarm_step', 'thought' thành 'error'
+    const preserveTypes = ['tool_result', 'tool_call', 'swarm_step', 'thought'];
+    const resolvedType = (isError && !preserveTypes.includes(type)) ? 'error' : type;
 
     return {
         id: normalizedSource.id || `env_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,

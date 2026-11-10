@@ -127,6 +127,9 @@ async function setActiveSession(sessionId, sessionData, filename = null) {
     }
 
     currentSession = new Session(sessionId, filename);
+    if (filename) {
+        currentSession.filename = filename;
+    }
     if (sessionData && sessionData.turns) {
         currentSession.turns = sessionData.turns;
     }

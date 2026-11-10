@@ -4,8 +4,19 @@ import { UIElements, addChatMessage } from '../uiMng.js';
 import { updateAttachmentPreview } from './attachmentManager.js';
 import { updateTokenEstimate } from './messageRenderer.js';
 
+export async function handleStop() {
+    try {
+        if (window.electronAPI && typeof window.electronAPI.abortRequest === 'function') {
+            await window.electronAPI.abortRequest();
+        }
+    } catch (err) {
+        console.error("Lỗi khi gửi yêu cầu dừng phản hồi:", err);
+    }
+}
+
 export async function handleSend(source = 'chat') {
     if (chatState.isStreaming) {
+        await handleStop();
         return;
     }
 

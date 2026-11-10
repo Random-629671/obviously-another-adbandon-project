@@ -3,9 +3,11 @@ import { getString } from '../../../appContext.js';
 
 export function renderToolResultBubble({ payload, sender, turnIndex, timestamp, targetChatContainer, targetSwarmContainer }) {
     const resultId = payload.meta.callId;
+    const isError = Boolean(payload.meta?.isError || (typeof payload.content === 'string' && payload.content.startsWith('[ERROR]')));
+
     let matchingCall = null;
     if (targetSwarmContainer) {
-        matchingCall = targetSwarmContainer.querySelector(`.mcp-container.calling[data-call-id="${resultId}"]`) || targetSwarmContainer.querySelector('.mcp-container.calling:last-of-type');
+        matchingCall = (resultId && targetSwarmContainer.querySelector(`.mcp-container.calling[data-call-id="${resultId}"]`)) || targetSwarmContainer.querySelector('.mcp-container.calling:last-of-type');
     } else if (resultId && targetChatContainer) {
         matchingCall = targetChatContainer.querySelector(`.mcp-container.calling[data-call-id="${resultId}"]`);
     } else if (targetChatContainer) {
@@ -13,8 +15,18 @@ export function renderToolResultBubble({ payload, sender, turnIndex, timestamp, 
     }
 
     const previewText = typeof payload.content === 'object' ? JSON.stringify(payload.content, null, 2) : (payload.content || "");
+    const headerTitle = isError 
+        ? (getString('mcpToolError') || 'TOOL ERROR') 
+        : (getString('mcpToolResult') || 'TOOL RESULT');
 
     if (matchingCall) {
+        // Giải phóng trạng thái calling ngay lập tức và gắn cờ hoàn thành/lỗi
+        matchingCall.classList.remove('calling');
+        matchingCall.classList.add('completed');
+        if (isError) {
+            matchingCall.classList.add('error');
+        }
+
         const tmplPreview = document.getElementById('tmpl-mcp-result-preview');
         const clonePreview = tmplPreview ? tmplPreview.content.cloneNode(true) : null;
 
@@ -28,8 +40,8 @@ export function renderToolResultBubble({ payload, sender, turnIndex, timestamp, 
         }
 
         if (resultId) resultBox.setAttribute('data-call-id', resultId);
+        if (isError) resultBox.classList.add('error');
 
-        const headerTitle = getString('mcpToolResult') || 'TOOL RESULT';
         resultBox.querySelector('.mcp-preview-header').textContent = headerTitle;
         resultBox.querySelector('.mcp-preview-body').innerHTML = `<pre class="hljs markdown-code-block"><code>${escapeHTML(previewText)}</code></pre>`;
 
@@ -55,9 +67,13 @@ export function renderToolResultBubble({ payload, sender, turnIndex, timestamp, 
     }
 
     mcpContainer.classList.add('result');
+    mcpContainer.classList.add('completed');
+    if (isError) {
+        mcpContainer.classList.add('error');
+    }
     if (resultId) mcpContainer.setAttribute('data-call-id', resultId);
 
-    mcpContainer.querySelector('.mcp-header').textContent = getString('mcpToolResult') || 'TOOL RESULT';
+    mcpContainer.querySelector('.mcp-header').textContent = headerTitle;
     const mcpContent = mcpContainer.querySelector('.mcp-content');
     mcpContent.innerHTML = `<pre class="hljs markdown-code-block"><code>${escapeHTML(previewText)}</code></pre>`;
     addCopyButtons(mcpContent);

@@ -56,6 +56,7 @@ marked.setOptions({
 
 contextBridge.exposeInMainWorld('electronAPI', {
     sendMessage: (message) => ipcRenderer.send('send-message', message),
+    abortRequest: () => ipcRenderer.invoke('chat:abort-request'),
 
     getHistory: () => ipcRenderer.invoke('get-history'),
     getLogContent: () => ipcRenderer.invoke('get-log-content'),

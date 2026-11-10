@@ -392,7 +392,15 @@ async function runToolCallingLoop({
         if (typeof getPromptTurns === 'function' && loopCount > 0) {
             const dynamicPrompt = getPromptTurns(loopCount);
             if (Array.isArray(dynamicPrompt) && dynamicPrompt.length > 0) {
-                promptTurns = dynamicPrompt;
+                const firstRole = dynamicPrompt[0]?.role;
+                // Chỉ nhận dynamicPrompt khi nó giữ trọn turn bắt đầu (user hoặc system, không phải orphan tool_result)
+                if (firstRole === 'user' || (firstRole === 'system' && !dynamicPrompt[0]?.toolResult)) {
+                    promptTurns = dynamicPrompt;
+                    workingTurns = [...dynamicPrompt];
+                } else if (workingTurns && workingTurns.length > 0) {
+                    // Ưu tiên tuyệt đối workingTurns đã tích lũy liên tục (User -> Assistant -> Tool)
+                    promptTurns = workingTurns;
+                }
             }
         }
 

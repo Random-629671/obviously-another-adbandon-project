@@ -7,6 +7,20 @@ export async function openCodingSessionWorkspace(sessionFile, onUpdate) {
     const workspacePage = document.getElementById('coding-workspace-page');
     if (!overviewPage || !workspacePage) return;
 
+    // Kiểm tra tính hợp lệ của tệp phiên vật lý trước khi nạp
+    const sessionData = await window.electronAPI.loadHistorySession(sessionFile);
+    if (!sessionData) {
+        alert(`Phiên làm việc '${sessionFile}' không hợp lệ hoặc tệp đã bị xóa.`);
+        const sendBtn = document.getElementById('coding-send-button');
+        const chatInput = document.getElementById('coding-chat-input');
+        if (sendBtn) sendBtn.setAttribute('disabled', 'true');
+        if (chatInput) chatInput.setAttribute('disabled', 'true');
+        if (typeof onUpdate === 'function') {
+            await onUpdate('coding');
+        }
+        return;
+    }
+
     overviewPage.style.display = 'none';
     workspacePage.style.display = 'flex';
 
@@ -86,8 +100,7 @@ export async function openCodingSessionWorkspace(sessionFile, onUpdate) {
         });
     }
 
-    // Sự kiện gửi tin nhắn của coding-send-button và coding-chat-input được quản lý tập trung tại chatInputHandler.js
-
+    // Nạp lịch sử turn vào giao diện chat
     await loadSessionToChat(sessionFile, true);
 
     const subTabs = document.querySelectorAll('.coding-tab-sub-btn');

@@ -5,10 +5,16 @@ export function createSwarmBox(agentName, agentKey, status = 'completed', conten
     let container = UIElements.chatWindow.querySelector(`.swarm-container[data-agent-key="${agentKey}"]`);
     let statusEl, bodyEl;
 
+    const resolveStatusText = (st) => {
+        if (st === 'loading') return '⚡ Processing...';
+        if (st === 'cancelled') return '⏹ Cancelled';
+        return '✓ Completed';
+    };
+
     if (container) {
         statusEl = container.querySelector('.swarm-status');
         if (status && statusEl) {
-            statusEl.textContent = status === 'loading' ? '⚡ Processing...' : '✓ Completed';
+            statusEl.textContent = resolveStatusText(status);
             statusEl.className = `swarm-status ${status}`;
         }
         bodyEl = container.querySelector('.swarm-body');
@@ -26,7 +32,7 @@ export function createSwarmBox(agentName, agentKey, status = 'completed', conten
 
         statusEl = document.createElement('span');
         statusEl.className = `swarm-status ${status}`;
-        statusEl.textContent = status === 'loading' ? '⚡ Processing...' : '✓ Completed';
+        statusEl.textContent = resolveStatusText(status);
 
         header.appendChild(title);
         header.appendChild(statusEl);
@@ -141,16 +147,18 @@ export function updateSwarmStreamChunk(envelope) {
     const agentKey = meta.agentKey || envelope.agentKey || 'agent';
     const agentName = meta.agentName || envelope.agentName || 'Swarm Agent';
     const isStepDone = Boolean(meta.isStepDone || envelope.isStepDone);
+    const isCancelled = Boolean(meta.isCancelled || envelope.isCancelled);
     const isThought = Boolean(meta.isThought || envelope.isThought || envelope.type === 'thought');
     const content = envelope.content !== undefined ? envelope.content : (envelope.message || "");
 
-    const swarm = createSwarmBox(agentName, agentKey, isStepDone ? 'completed' : 'loading');
+    const targetStatus = isCancelled ? 'cancelled' : (isStepDone ? 'completed' : 'loading');
+    const swarm = createSwarmBox(agentName, agentKey, targetStatus);
     const bodyEl = swarm.bodyEl;
 
-    if (isStepDone) {
+    if (isStepDone || isCancelled) {
         if (swarm.statusEl) {
-            swarm.statusEl.textContent = '✓ Completed';
-            swarm.statusEl.className = 'swarm-status completed';
+            swarm.statusEl.textContent = isCancelled ? '⏹ Cancelled' : '✓ Completed';
+            swarm.statusEl.className = `swarm-status ${targetStatus}`;
         }
         return;
     }

@@ -18,20 +18,25 @@ export const chatState = {
 export function setStreamingState(isStreaming) {
     chatState.isStreaming = isStreaming;
     const sendBtn = UIElements.sendButton || document.getElementById('send-button');
-    if (sendBtn) {
-        if (!sendBtn._originalHTML) {
-            sendBtn._originalHTML = sendBtn.innerHTML;
+    const codingSendBtn = document.getElementById('coding-send-button');
+
+    const targetButtons = [sendBtn, codingSendBtn].filter(Boolean);
+
+    targetButtons.forEach(btn => {
+        if (!btn._originalHTML) {
+            btn._originalHTML = btn.innerHTML;
         }
         if (isStreaming) {
-            sendBtn.disabled = true;
-            sendBtn.classList.add('disabled', 'loading');
-            sendBtn.innerHTML = '<span class="loading-spinner">⏳</span>';
+            btn.disabled = false;
+            btn.classList.remove('loading', 'disabled');
+            btn.classList.add('btn-stop-streaming');
+            btn.innerHTML = '<span class="stop-icon" title="Dừng tạo phản hồi">⏹</span>';
         } else {
-            sendBtn.disabled = false;
-            sendBtn.classList.remove('disabled', 'loading');
-            sendBtn.innerHTML = sendBtn._originalHTML;
+            btn.disabled = false;
+            btn.classList.remove('btn-stop-streaming', 'disabled', 'loading');
+            btn.innerHTML = btn._originalHTML;
         }
-    }
+    });
 }
 
 export function clearChatState() {

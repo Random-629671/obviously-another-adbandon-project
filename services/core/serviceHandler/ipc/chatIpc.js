@@ -51,11 +51,13 @@ function registerChatIpc(mainWindow) {
             // Gán bí danh message để đảm bảo tương thích hoàn hảo với serviceHandler
             request.message = request.text;
 
-            log.info(`User [${request.source}]: ${request.text}`);
+            log.info(`User [${request.source}] (session: ${request.sessionFilename || 'default'}): ${request.text}`);
             mainWindow.webContents.send('bot-response', {
                 type: 'text',
                 message: '...',
-                meta: {}
+                meta: {
+                    filename: request.sessionFilename || null
+                }
             });
 
             await chatbotService.sendMessage(request);
@@ -65,9 +67,50 @@ function registerChatIpc(mainWindow) {
             mainWindow.webContents.send('bot-response', {
                 type: 'error',
                 message: err.message || "Lỗi xử lý hệ thống backend.",
-                meta: {}
+                meta: {
+                    isError: true,
+                    filename: (typeof userMessage === 'object' && userMessage !== null) ? (userMessage.sessionFilename || userMessage.filename || null) : null
+                }
             });
         }
+    });
+
+    ipcMain.handle('chat:abort-request', async () => {
+        log.info("IPC invoke 'chat:abort-request'");
+        let aborted = false;
+
+        if (chatbotService && typeof chatbotService.abortRequest === 'function') {
+            try {
+                const res = await chatbotService.abortRequest();
+                if (res) aborted = true;
+            } catch (err) {
+                log.warn("Lỗi khi gọi chatbotService.abortRequest:", err);
+            }
+        }
+
+        try {
+            const { abortCurrentSwarm } = require('../../../swarm/swarmOrchestrator.js');
+            if (typeof abortCurrentSwarm === 'function') {
+                const swarmAborted = abortCurrentSwarm("Người dùng nhấn nút Stop");
+                if (swarmAborted) aborted = true;
+            }
+        } catch (err) {
+            log.warn("Lỗi khi gọi abortCurrentSwarm:", err);
+        }
+
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('bot-response', {
+                type: 'text',
+                message: '',
+                meta: {
+                    isCancelled: true,
+                    isDone: true,
+                    isFinal: true
+                }
+            });
+        }
+
+        return { success: true, aborted };
     });
 
     ipcMain.handle('delete-turn', async (event, { filename, index }) => {

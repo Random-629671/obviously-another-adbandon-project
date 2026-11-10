@@ -3,14 +3,41 @@ const contextSynthesizer = require('./serviceHandler/contextSynthesizer.js');
 const orchestrator = require('./orchestrator.js');
 const historyManager = require('../session/historyManager.js');
 const fileManager = require('../../utils/core/fileMng.js');
+const log = require('../../utils/core/logger.js');
 const path = require('path');
 
 async function sendMessage(message, isSystem = false) {
+    const targetFilename = (typeof message === 'object' && message !== null)
+        ? (message.sessionFilename || message.filename || null)
+        : null;
+
     let currentSession = stateFacade.getCurrentSession();
-    if (!currentSession) {
-        const { filename } = await stateFacade.createNewSession();
-        currentSession = stateFacade.getCurrentSession();
+
+    if (targetFilename) {
+        // Kiểm tra tồn tại vật lý của tệp session trước khi thực thi
+        const sessionData = await fileManager.readHistorySession(targetFilename);
+        if (!sessionData) {
+            const errorMsg = `Lỗi: Phiên làm việc '${targetFilename}' không tồn tại hoặc đã bị xóa.`;
+            log.alert(`[ServiceHandler] Fail-Fast: ${errorMsg}`);
+            stateFacade.sendChatMessageToUI(errorMsg, { isError: true, sender: 'bot', filename: targetFilename });
+            throw new Error(errorMsg);
+        }
+
+        // Nếu phiên yêu cầu khác với phiên đang nạp trong RAM, nạp đúng phiên
+        if (!currentSession || currentSession.filename !== targetFilename) {
+            log.info(`[ServiceHandler] Switching active session in RAM to target: ${targetFilename}`);
+            const parts = targetFilename.replace('.json', '').split('_');
+            const sessionId = parts[parts.length - 1] || 'activeSession';
+            await stateFacade.setActiveSession(sessionId, sessionData, targetFilename);
+            currentSession = stateFacade.getCurrentSession();
+        }
+    } else {
+        if (!currentSession) {
+            const { filename } = await stateFacade.createNewSession();
+            currentSession = stateFacade.getCurrentSession();
+        }
     }
+
     await currentSession.isInited;
 
     if (!currentSession.filename && fileManager.currentSessionHistoryPath()) {
@@ -50,6 +77,7 @@ module.exports = {
     registerUICallback: stateFacade.registerUICallback,
     setActiveSession: stateFacade.setActiveSession,
     createNewSession: stateFacade.createNewSession,
+    getCurrentSession: stateFacade.getCurrentSession,
     getActiveSessionTokenCount: stateFacade.getActiveSessionTokenCount,
     deleteTurn: historyManager.deleteTurn,
     branchSession: historyManager.branchSession,
@@ -57,5 +85,6 @@ module.exports = {
         const currentSession = stateFacade.getCurrentSession();
         return historyManager.editTurn(filename, turnIndex, newText, currentSession);
     },
-    rerunTurn
+    rerunTurn,
+    reconcileHistoryIndex: historyManager.reconcileHistoryIndex
 };

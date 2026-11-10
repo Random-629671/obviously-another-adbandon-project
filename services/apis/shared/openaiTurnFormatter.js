@@ -29,13 +29,22 @@ function validateAndNormalizeOpenAIMessages(messages) {
             }
             validated.push(msg);
         } else if (msg.role === "tool") {
-            const matchingCall = pendingToolCalls.get(msg.tool_call_id);
+            const callId = msg.tool_call_id || "";
+            const matchingCall = pendingToolCalls.get(callId);
             if (matchingCall) {
-                pendingToolCalls.delete(msg.tool_call_id);
+                pendingToolCalls.delete(callId);
                 validated.push(msg);
+            } else if (pendingToolCalls.size === 1) {
+                // Phục hồi an toàn nếu chỉ có 1 tool_call đang chờ duy nhất nhưng id bị lệch nhẹ
+                const [singleId] = pendingToolCalls.keys();
+                pendingToolCalls.delete(singleId);
+                validated.push({
+                    ...msg,
+                    tool_call_id: singleId
+                });
             } else {
                 // Orphan tool message: không có assistant tool_calls tương ứng ngay trước đó
-                log.warn(`[OpenAITurnFormatter] Phát hiện orphan tool message không hợp lệ (tool_call_id: ${msg.tool_call_id}). Đang chuẩn hóa thành user role.`);
+                log.warn(`[OpenAITurnFormatter] Phát hiện orphan tool message không hợp lệ (tool_call_id: ${callId}). Đang chuẩn hóa thành user role.`);
                 validated.push({
                     role: "user",
                     content: `[Tool Output (${msg.name || "unknown"})]: ${msg.content}`
@@ -91,9 +100,9 @@ function combineSequentialTurnsForOpenAI(turns, isMultimodal) {
         else if ((role === "tool" || role === "system") && turn.toolResult) {
             messages.push({
                 role: "tool",
-                tool_call_id: turn.toolResult.id,
-                name: turn.toolResult.name,
-                content: typeof turn.toolResult.text === 'string' ? turn.toolResult.text : JSON.stringify(turn.toolResult.text)
+                tool_call_id: turn.toolResult.id || "",
+                name: turn.toolResult.name || "unknown_tool",
+                content: typeof turn.toolResult.text === 'string' ? turn.toolResult.text : JSON.stringify(turn.toolResult.text ?? "")
             });
         }
         // 3. Lượt văn bản hội thoại thông thường

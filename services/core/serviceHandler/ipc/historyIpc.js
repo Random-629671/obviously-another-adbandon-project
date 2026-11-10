@@ -2,6 +2,7 @@ const { ipcMain } = require('electron');
 const log = require('../../../../utils/core/logger.js');
 const fileManager = require('../../../../utils/core/fileMng.js');
 const chatbotService = require('../../serviceHandler.js');
+const historyManager = require('../../../session/historyManager.js');
 
 function registerHistoryIpc() {
     ipcMain.handle('get-history', () => {
@@ -31,9 +32,9 @@ function registerHistoryIpc() {
         return { success: true, filename: res.filename };
     });
 
-    ipcMain.handle('get-history-index', () => {
-        log.debug("IPC invoke 'get-history-index'");
-        return fileManager.getHistoryIndex();
+    ipcMain.handle('get-history-index', async () => {
+        log.debug("IPC invoke 'get-history-index' with automatic reconciliation");
+        return historyManager.reconcileHistoryIndex();
     });
 
     ipcMain.handle('save-history-index', (event, index) => {

@@ -33,31 +33,28 @@ async function sendMessage({
     }
 
     try {
-        const getPromptTurns = () => {
-            const turns = sessionScope.getTurns();
-            let lastModelIndex = -1;
-            for (let i = turns.length - 2; i >= 0; i--) {
-                if (turns[i].role === "model") {
-                    lastModelIndex = i;
-                    break;
-                }
-            }
-            lastModelIndex = Math.min(lastModelIndex, turns.length - 2);
-            return turns.slice(lastModelIndex + 1);
-        };
-
-        const turns = sessionScope.getTurns();
+        const initialTurns = sessionScope.getTurns();
         let lastModelIndex = -1;
-        for (let i = turns.length - 2; i >= 0; i--) {
-            if (turns[i].role === "model") {
+        for (let i = initialTurns.length - 2; i >= 0; i--) {
+            if (initialTurns[i].role === "model") {
                 lastModelIndex = i;
                 break;
             }
         }
-        lastModelIndex = Math.min(lastModelIndex, turns.length - 2);
-        
-        const rawHistoryTurns = turns.slice(0, lastModelIndex + 1);
+        lastModelIndex = Math.min(lastModelIndex, initialTurns.length - 2);
+
+        // Mốc bắt đầu của lượt hội thoại hiện tại (bao gồm User turn vừa gửi)
+        const currentUserTurnIndex = Math.max(0, lastModelIndex + 1);
+
+        const rawHistoryTurns = initialTurns.slice(0, currentUserTurnIndex);
         const historyTurns = rawHistoryTurns.filter(t => !t.metadata?.isSwarmInternal);
+
+        // Hàm cung cấp promptTurns động cho từng vòng lặp tool: luôn bảo lưu từ currentUserTurnIndex đến cuối session
+        const getPromptTurns = (_loopIndex = 0) => {
+            const currentTurns = sessionScope.getTurns();
+            const startIdx = Math.max(0, Math.min(currentUserTurnIndex, currentTurns.length));
+            return currentTurns.slice(startIdx);
+        };
 
         const loopResult = await runToolCallingLoop({
             sessionScope,

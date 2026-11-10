@@ -10,6 +10,18 @@ const { createEnvelope } = require('../../utils/core/contracts/envelopeContract.
 
 const flowPath = path.join(__dirname, '../../data/prompt/flow.json');
 
+let activeSwarmAborter = null;
+
+function abortCurrentSwarm(reason = "Người dùng yêu cầu hủy tác vụ Swarm") {
+    if (typeof activeSwarmAborter === 'function') {
+        log.info(`[SwarmOrchestrator] Kích hoạt abortCurrentSwarm: ${reason}`);
+        activeSwarmAborter(reason);
+        activeSwarmAborter = null;
+        return true;
+    }
+    return false;
+}
+
 /**
  * Điều phối vòng đời thực thi Swarm đa đặc vụ kèm cơ chế hủy an toàn
  */
@@ -49,6 +61,8 @@ async function executeSwarm({
         }
     };
 
+    activeSwarmAborter = triggerAbort;
+
     const isSessionActive = () => {
         try {
             if (isAborted || abortSignal.aborted) {
@@ -74,6 +88,7 @@ async function executeSwarm({
 
     if (!isSessionActive()) {
         log.warn("[SwarmOrchestrator] Swarm bị hủy ngay trước khi bắt đầu do phiên không khả dụng.");
+        activeSwarmAborter = null;
         return;
     }
 
@@ -82,6 +97,7 @@ async function executeSwarm({
         flowsData = await fs.readJson(flowPath);
     } else {
         log.alert(`[SwarmOrchestrator] Không tìm thấy tệp cấu hình flow.json tại ${flowPath}`);
+        activeSwarmAborter = null;
         throw new Error(`flow.json not found at ${flowPath}`);
     }
 
@@ -173,6 +189,10 @@ async function executeSwarm({
             }
         }
     } finally {
+        if (activeSwarmAborter === triggerAbort) {
+            activeSwarmAborter = null;
+        }
+
         globalState.clearStreaming(runId);
 
         if (isAborted || abortSignal.aborted) {
@@ -235,5 +255,6 @@ async function executeSwarm({
 }
 
 module.exports = {
-    executeSwarm
+    executeSwarm,
+    abortCurrentSwarm
 };

@@ -5,7 +5,7 @@ let currentLive2DModel = null;
 let live2dMouthValue = 0;
 let isControlsInitialized = false;
 
-const connectedAudioElements = new WeakSet();
+let connectedAudioElements = new WeakSet();
 
 let initAttempts = 0;
 const MAX_INIT_ATTEMPTS = 5;
@@ -16,7 +16,7 @@ let dataArray = null;
 let userGestureListenersAttached = false;
 
 function ensureAudioContextRunning() {
-    if (!audioContext) {
+    if (!audioContext || audioContext.state === 'closed') {
         return;
     }
 
@@ -48,6 +48,62 @@ function ensureAudioContextRunning() {
 
             gestureEvents.forEach(evt => window.addEventListener(evt, onUserGesture, { capture: true, once: true }));
         }
+    }
+}
+
+async function validateModelSettings(url) {
+    if (!url || typeof url !== 'string' || url.trim().length === 0) {
+        return false;
+    }
+
+    try {
+        const response = await fetch(url, { method: 'GET' });
+        if (!response.ok) {
+            return false;
+        }
+
+        const json = await response.json();
+        if (!json || typeof json !== 'object') {
+            return false;
+        }
+
+        const isCubism4 = Boolean(
+            json.FileReferences &&
+            typeof json.FileReferences.Moc === 'string' &&
+            Array.isArray(json.FileReferences.Textures) &&
+            json.FileReferences.Textures.length > 0 &&
+            json.FileReferences.Textures.every(t => typeof t === 'string' && t.trim().length > 0)
+        );
+
+        const isCubism2 = Boolean(
+            typeof json.model === 'string' &&
+            json.model.trim().length > 0 &&
+            Array.isArray(json.textures) &&
+            json.textures.length > 0 &&
+            json.textures.every(t => typeof t === 'string' && t.trim().length > 0)
+        );
+
+        if (!isCubism4 && !isCubism2) {
+            return false;
+        }
+
+        const lastSlashIndex = url.lastIndexOf('/');
+        const baseUrl = lastSlashIndex !== -1 ? url.substring(0, lastSlashIndex + 1) : '';
+        const mocRelative = isCubism4 ? json.FileReferences.Moc : json.model;
+        const mocUrl = `${baseUrl}${mocRelative}`;
+
+        try {
+            const mocCheck = await fetch(mocUrl, { method: 'HEAD' });
+            if (!mocCheck.ok && mocCheck.status === 404) {
+                return false;
+            }
+        } catch (networkErr) {
+            return false;
+        }
+
+        return true;
+    } catch (err) {
+        return false;
     }
 }
 
@@ -151,22 +207,28 @@ export async function initLive2D() {
         const fallbackCdnUrl = constants?.live2d?.fallbackCdnUrl || '';
 
         let modelLoaded = false;
+        const isLocalModelReady = await validateModelSettings(localModelUrl);
 
-        try {
-            currentLive2DModel = await Live2DModel.from(localModelUrl, { autoInteract: true });
-            console.log("[Live2D] Đã nạp thành công mô hình cục bộ.");
-            modelLoaded = true;
-        } catch (localError) {
-            console.warn("[Live2D] Không nạp được mô hình cục bộ:", localError.message);
-            if (fallbackCdnUrl && typeof fallbackCdnUrl === 'string' && fallbackCdnUrl.trim().length > 0) {
-                try {
-                    console.log("[Live2D] Đang chuyển sang nạp từ CDN fallback...");
-                    currentLive2DModel = await Live2DModel.from(fallbackCdnUrl, { autoInteract: true });
-                    console.log("[Live2D] Đã nạp thành công mô hình từ CDN fallback.");
-                    modelLoaded = true;
-                } catch (cdnError) {
-                    console.warn("[Live2D] Không thể tải mô hình từ CDN fallback (offline hoặc lỗi mạng):", cdnError.message);
-                }
+        if (isLocalModelReady) {
+            try {
+                currentLive2DModel = await Live2DModel.from(localModelUrl, { autoInteract: true });
+                console.log("[Live2D] Đã nạp thành công mô hình cục bộ.");
+                modelLoaded = true;
+            } catch (localError) {
+                console.info("[Live2D] Không nạp được mô hình cục bộ, chuyển sang phương án dự phòng:", localError.message);
+            }
+        } else {
+            console.info("[Live2D] Mô hình cục bộ chưa sẵn sàng hoặc thiếu tài nguyên tệp nhị phân. Bỏ qua nạp cục bộ.");
+        }
+
+        if (!modelLoaded && fallbackCdnUrl && typeof fallbackCdnUrl === 'string' && fallbackCdnUrl.trim().length > 0) {
+            try {
+                console.log("[Live2D] Đang chuyển sang nạp từ CDN fallback...");
+                currentLive2DModel = await Live2DModel.from(fallbackCdnUrl, { autoInteract: true });
+                console.log("[Live2D] Đã nạp thành công mô hình từ CDN fallback.");
+                modelLoaded = true;
+            } catch (cdnError) {
+                console.info("[Live2D] Không thể tải mô hình từ CDN fallback (offline hoặc lỗi mạng):", cdnError.message);
             }
         }
 
@@ -285,7 +347,7 @@ export function registerAudioForLipSync(audioElement) {
     if (!audioElement) return;
 
     try {
-        if (!audioContext) {
+        if (!audioContext || audioContext.state === 'closed') {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (!AudioContextClass) {
                 console.warn("[Live2D LipSync] Web Audio API không được hỗ trợ trong môi trường này.");
@@ -296,6 +358,7 @@ export function registerAudioForLipSync(audioElement) {
             analyser.fftSize = 256;
             const bufferLength = analyser.frequencyBinCount;
             dataArray = new Uint8Array(bufferLength);
+            connectedAudioElements = new WeakSet();
         }
 
         ensureAudioContextRunning();
@@ -446,6 +509,7 @@ export function cleanupLive2D() {
     }
     analyser = null;
     dataArray = null;
+    connectedAudioElements = new WeakSet();
     userGestureListenersAttached = false;
     isControlsInitialized = false;
     initAttempts = 0;
