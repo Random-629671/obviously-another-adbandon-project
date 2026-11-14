@@ -216,7 +216,25 @@ class OpenAICompatibleProvider extends BaseProvider {
                 return turnResult;
             }
 
-            const data = await res.json();
+            let data;
+            const contentType = res.headers?.get('content-type') || '';
+            if (contentType.includes('text/event-stream')) {
+                const streamResult = await parseSSE(res, null);
+                data = {
+                    choices: [{
+                        message: {
+                            content: streamResult.text || '',
+                            reasoning_content: streamResult.thoughts || '',
+                            role: 'assistant'
+                        },
+                        finish_reason: 'stop'
+                    }],
+                    usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+                };
+            } else {
+                data = await res.json();
+            }
+
             const choice = data.choices?.[0]?.message;
             if (!choice) throw new Error("Choice empty from provider response.");
 
@@ -297,7 +315,7 @@ class OpenAICompatibleProvider extends BaseProvider {
 
             const contentText = choice.content || choice.reasoning_content || choice.reasoning || "";
             const parsed = cleanAndParseJSON(contentText);
-            
+
             let tone = 'neutral';
             let text = contentText;
             let segments = [];
@@ -352,6 +370,50 @@ class OpenAICompatibleProvider extends BaseProvider {
                     usage: createTokenUsage({}),
                     finishReason: 'abort'
                 });
+            }
+
+            const isSocketCrash = (error.name === 'TypeError' && (
+                (error.message && error.message.includes('terminated')) ||
+                (error.message && error.message.includes('fetch failed'))
+            )) || 
+            (error.message && (
+                error.message.includes('socket hang up') ||
+                error.message.includes('ECONNRESET') ||
+                error.message.includes('ETIMEDOUT')
+            )) ||
+            error.code === 'UND_ERR_SOCKET' ||
+            error.cause?.code === 'UND_ERR_SOCKET';
+
+            if (isSocketCrash) {
+                log.alert(`[${this.providerName}] Socket crash / stream terminated:`, error);
+                const crashErrorMessage = `⚠️ [Socket Crash] Kết nối tới Provider bị ngắt đột ngột: ${error.message || 'terminated'}`;
+
+                if (chatMode === "normal" && typeof onChunk === 'function') {
+                    onChunk({
+                        id: `crash_${Date.now()}`,
+                        type: 'error',
+                        content: crashErrorMessage,
+                        tone: 'serious',
+                        isDone: true,
+                        isFinal: true,
+                        meta: {
+                            isError: true,
+                            sender: 'bot',
+                            errorCode: error.code || 'SOCKET_CRASH',
+                            originalError: error.message
+                        }
+                    });
+
+                    return createProviderTurnResult({
+                        text: "",
+                        thoughts: "",
+                        tone: "serious",
+                        toolCalls: [],
+                        rawResponse: null,
+                        usage: createTokenUsage({}),
+                        finishReason: 'error'
+                    });
+                }
             }
 
             log.alert(`Error sending message to ${this.providerName}`, error);

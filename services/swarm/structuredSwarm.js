@@ -83,7 +83,8 @@ async function executeStructuredSwarm({
             })
         ], {}, sessionScope);
 
-        let cleanAgentText = (stepResult.accumulatedText || "").replace(/\[Calling tool\.\.\.\]/g, "").trim();
+        const agentOutput = stepResult.finalResponseText || stepResult.lastStepText || stepResult.accumulatedText || "";
+        let cleanAgentText = agentOutput.replace(/\[Calling tool\.\.\.\]/g, "").trim();
         if (!cleanAgentText && stepResult.toolOutputsSummary?.length > 0) {
             cleanAgentText = `Đã thực thi các công cụ:\n- ` + stepResult.toolOutputsSummary.join("\n- ");
         } else if (stepResult.toolOutputsSummary?.length > 0) {
@@ -156,7 +157,9 @@ async function executeStructuredSwarm({
         })
     ], {}, sessionScope);
 
-    let consolidatedText = (managerResult?.accumulatedText || "").replace(/\[Calling tool\.\.\.\]/g, "").trim();
+    const targetConsolidated = managerResult?.finalResponseText || managerResult?.lastStepText || managerResult?.accumulatedText || "";
+    let consolidatedText = targetConsolidated.replace(/\[Calling tool\.\.\.\]/g, "").trim();
+
     if (!consolidatedText && managerResult?.toolOutputsSummary?.length > 0) {
         consolidatedText = `Đã hoàn thành các thao tác:\n- ` + managerResult.toolOutputsSummary.join("\n- ");
     }

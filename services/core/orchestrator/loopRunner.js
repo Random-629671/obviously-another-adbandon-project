@@ -46,6 +46,7 @@ async function runNormalModeStep({
 }) {
     let stepText = "";
     let stepThoughts = "";
+    let fatalErrorEnvelope = null;
 
     const agentName = swarmMetadata?.agentName || agentConfig?.name;
     const agentKey = swarmMetadata?.agentKey;
@@ -69,12 +70,25 @@ async function runNormalModeStep({
                 streamBuffer.clear();
                 return;
             }
-            if (isThought) {
-                stepThoughts += chunk;
-                streamBuffer.queueChunk(chunk, true);
-            } else {
-                stepText += chunk;
-                streamBuffer.queueChunk(chunk, false);
+
+            // Phòng thủ kiểu dữ liệu: Nếu chunk là một Envelope đối tượng (ví dụ Socket Crash từ Provider)
+            if (typeof chunk === 'object' && chunk !== null) {
+                if (chunk.type === 'error' || chunk.meta?.isError) {
+                    fatalErrorEnvelope = chunk;
+                    streamBuffer.clear();
+                    sendChatMessageToUI([chunk], {}, sessionScope);
+                    return;
+                }
+            }
+
+            if (typeof chunk === 'string') {
+                if (isThought) {
+                    stepThoughts += chunk;
+                    streamBuffer.queueChunk(chunk, true);
+                } else {
+                    stepText += chunk;
+                    streamBuffer.queueChunk(chunk, false);
+                }
             }
         },
         safeRequestContext
@@ -85,9 +99,19 @@ async function runNormalModeStep({
         return { isAborted: true };
     }
 
+    // Nếu phát hiện lỗi sập socket hoặc sự cố nghiêm trọng từ Provider
+    if (fatalErrorEnvelope || result?.finishReason === 'error') {
+        streamBuffer.destroy({ flush: false });
+        const errorContent = fatalErrorEnvelope?.content || "Lỗi giao tiếp kết nối LLM Provider";
+        await sessionScope.addTurn("model", errorContent, false, [], null, null, {
+            ...(swarmMetadata || {}),
+            isError: true
+        });
+        return { shouldStop: true, stepText: "", stepThoughts: "", isError: true };
+    }
+
     streamBuffer.destroy({ flush: true });
 
-    // Bóc tách suy nghĩ nội dòng nếu LLM sinh thẻ <think> trong dòng văn bản
     if (stepText.includes('<think>')) {
         const extracted = extractInlineThoughts(stepText);
         stepText = extracted.text;
@@ -96,7 +120,6 @@ async function runNormalModeStep({
         }
     }
 
-    // Xử lý trường hợp mô hình trả về segments lỗi hoặc văn bản rỗng
     if (result && result.segments && !result.functionCalls && stepText.trim() === "" && stepThoughts.trim() === "") {
         const standardEnvelopes = result.segments.map(seg => {
             const isThought = Boolean(seg.tone === "thinking" || seg.isThought);
@@ -124,7 +147,6 @@ async function runNormalModeStep({
         return { shouldStop: true, stepText, stepThoughts };
     }
 
-    // Xử lý khi mô hình yêu cầu gọi Tool
     if (result && result.functionCalls && result.functionCalls.length > 0) {
         sendChatMessageToUI([
             createEnvelope({
@@ -146,7 +168,6 @@ async function runNormalModeStep({
         const toolCalls = result.functionCalls;
         toolCalls.forEach(tc => { if (!tc.id) tc.id = `call_${nanoid(8)}`; });
 
-        // Cập nhật contiguous workingTurns: đưa assistant turn chứa tool_calls vào trước khi chạy tool
         if (Array.isArray(workingTurns)) {
             workingTurns.push({
                 role: "model",
@@ -200,7 +221,6 @@ async function runNormalModeStep({
         return { hasToolCalls: true, stepText, stepThoughts };
     }
 
-    // Kết thúc lượt phản hồi thông thường: ghi turns suy nghĩ và phản hồi đã làm sạch
     if (stepThoughts.trim()) {
         await sessionScope.addTurn("model", stepThoughts.trim(), true, [], null, null, swarmMetadata);
     }
@@ -398,10 +418,11 @@ async function runToolCallingLoop({
     let loopCount = 0;
     let fullAccumulatedText = "";
     let fullAccumulatedThoughts = "";
+    let lastStepText = "";
+    let finalResponseText = "";
     let lastSegments = null;
     let lastUsageTokens = null;
 
-    // Khởi tạo workingTurns bảo đảm userTurn ban đầu không bị thất lạc qua các vòng lặp
     const initialPrompt = typeof getPromptTurns === 'function' ? getPromptTurns(0) : getPromptTurns;
     let workingTurns = Array.isArray(initialPrompt) ? [...initialPrompt] : (initialPrompt ? [initialPrompt] : []);
 
@@ -453,10 +474,16 @@ async function runToolCallingLoop({
 
             if (stepResult?.isAborted) return { isAborted: true };
 
-            if (stepResult?.stepText) fullAccumulatedText += stepResult.stepText;
-            if (stepResult?.stepThoughts) fullAccumulatedThoughts += stepResult.stepThoughts;
+            if (stepResult?.stepText) {
+                fullAccumulatedText += stepResult.stepText;
+                lastStepText = stepResult.stepText;
+            }
+            if (stepResult?.stepThoughts) {
+                fullAccumulatedThoughts += stepResult.stepThoughts;
+            }
 
             if (stepResult?.shouldStop) {
+                finalResponseText = stepResult.stepText || lastStepText;
                 continueLoop = false;
                 break;
             }
@@ -539,6 +566,8 @@ async function runToolCallingLoop({
     return {
         accumulatedText: fullAccumulatedText,
         accumulatedThoughts: fullAccumulatedThoughts,
+        lastStepText,
+        finalResponseText: finalResponseText || lastStepText || fullAccumulatedText,
         toolOutputsSummary,
         segments: lastSegments,
         totalTokens

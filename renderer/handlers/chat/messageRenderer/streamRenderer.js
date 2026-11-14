@@ -5,21 +5,21 @@ import { appContext, getString } from '../../../appContext.js';
 
 export function requestStreamRender() {
     if (chatState.streamUpdateTimeout) return;
-    
+
     const now = Date.now();
     const constants = appContext.getProjectConstants();
     const interval = constants?.typing?.streamRenderIntervalMs || 30;
-    const renderDelay = Math.max(0, interval - (now - chatState.lastStreamUpdate)); 
-    
+    const renderDelay = Math.max(0, interval - (now - chatState.lastStreamUpdate));
+
     chatState.streamUpdateTimeout = setTimeout(() => {
         chatState.streamUpdateTimeout = null;
         chatState.lastStreamUpdate = Date.now();
-        
+
         if (!chatState.streamingBubble) return;
-        
+
         const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
         let hasNormalContent = false;
-        
+
         const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
         if (activeMsgText && chatState.streamingBubble._accumulatedText !== undefined) {
             if (activeMsgText.textContent === "...") {
@@ -34,7 +34,7 @@ export function requestStreamRender() {
                 activeMsgText.style.display = 'none';
             }
         }
-        
+
         const thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
         if (thoughtContainer && chatState.streamingBubble._accumulatedThoughts !== undefined) {
             if (chatState.streamingBubble._accumulatedThoughts.trim()) {
@@ -49,13 +49,13 @@ export function requestStreamRender() {
                 }
             }
         }
-        
+
         if (bubble) {
             const isThoughtInsideBubble = thoughtContainer && bubble.contains(thoughtContainer);
             const shouldShowBubble = hasNormalContent || (isThoughtInsideBubble && chatState.streamingBubble._accumulatedThoughts?.trim());
             bubble.style.display = shouldShowBubble ? 'block' : 'none';
         }
-        
+
         const chatWindow = UIElements.chatWindow;
         if (chatWindow) {
             const isNearBottom = chatWindow.scrollHeight - chatWindow.scrollTop - chatWindow.clientHeight < 150;
@@ -76,18 +76,22 @@ export function resetStreamRenderer() {
 }
 
 export function handleStreamingChunk(envelope) {
-    if (chatState.wrappingbubble) {
-        const textNode = chatState.wrappingbubble.querySelector('.message-text');
+    const type = envelope.type || "text";
+    const content = envelope.content !== undefined ? envelope.content : (envelope.message || "");
+    const meta = envelope.meta || {};
+    const isDone = Boolean(envelope.isDone || meta.isDone || envelope.isFinal || meta.isFinal);
+    const isFinal = Boolean(envelope.isFinal || meta.isFinal);
+
+    // Chỉ dọn dẹp placeholder khi bắt đầu nhận nội dung luồng stream thực sự và không trong hàng đợi segment
+    if (chatState.wrappingbubble && !chatState.isProcessingQueue) {
         const isPlaceholder = chatState.wrappingbubble.dataset?.isPlaceholder === "true";
-        if (!textNode || textNode.textContent.trim() === '...' || isPlaceholder) {
+        const textNode = chatState.wrappingbubble.querySelector('.message-text');
+        const hasNoText = !textNode || textNode.textContent.trim() === '...';
+        if (isPlaceholder && hasNoText && !isDone && content && content !== "...") {
             chatState.wrappingbubble.remove();
             chatState.wrappingbubble = null;
         }
     }
-
-    const type = envelope.type || "text";
-    const content = envelope.content !== undefined ? envelope.content : (envelope.message || "");
-    const meta = envelope.meta || {};
 
     if (type === "swarm_step") {
         updateSwarmStreamChunk(envelope);
@@ -118,12 +122,12 @@ export function handleStreamingChunk(envelope) {
         });
         chatState.streamingBubble._accumulatedText = "";
         chatState.streamingBubble._accumulatedThoughts = "";
-        
+
         const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
         if (activeMsgText) {
             activeMsgText.style.display = 'none';
         }
-        
+
         const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
         if (bubble) {
             bubble.style.display = 'none';
@@ -143,11 +147,60 @@ export function handleStreamingChunk(envelope) {
             if (!chatState.streamingBubble._accumulatedThoughts) {
                 chatState.streamingBubble._accumulatedThoughts = "";
             }
+
+            const currentThoughts = chatState.streamingBubble._accumulatedThoughts;
+            const trimmedContent = content.trim();
+
+            if (trimmedContent) {
+                if (currentThoughts === content || currentThoughts.trim() === trimmedContent) {
+                    return;
+                }
+                if (content.startsWith(currentThoughts) && currentThoughts.length > 0) {
+                    chatState.streamingBubble._accumulatedThoughts = content;
+                    requestStreamRender();
+                    return;
+                }
+                if (currentThoughts.endsWith(content) || (trimmedContent.length > 15 && currentThoughts.includes(trimmedContent))) {
+                    return;
+                }
+            }
+
             chatState.streamingBubble._accumulatedThoughts += content;
             requestStreamRender();
+        } else if (type === "error" || meta.isError) {
+            if (chatState.streamingBubble) {
+                const finalContent = chatState.streamingBubble._accumulatedText || "";
+                const hasThoughtsContent = chatState.streamingBubble._accumulatedThoughts && chatState.streamingBubble._accumulatedThoughts.trim().length > 0;
+
+                if (!finalContent.trim() && !hasThoughtsContent) {
+                    chatState.streamingBubble.remove();
+                } else {
+                    const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
+                    if (activeMsgText && finalContent.trim()) {
+                        activeMsgText.innerHTML = markdownToHTML(finalContent);
+                        addCopyButtons(activeMsgText);
+                        activeMsgText.style.display = 'block';
+                    }
+                }
+                chatState.streamingBubble = null;
+            }
+
+            addChatMessage({
+                id: envelope.id || `err_${Date.now()}`,
+                type: 'error',
+                content: content,
+                tone: 'serious',
+                meta: {
+                    ...meta,
+                    isError: true,
+                    sender: 'bot'
+                }
+            });
+            setStreamingState(false);
+            return;
         } else {
             if (chatState.streamingBubble) {
-                if (type === "error" || meta.isError || envelope.tone === "serious") {
+                if (envelope.tone === "serious") {
                     chatState.streamingBubble.classList.add('error');
                 } else if (type === "warning") {
                     chatState.streamingBubble.classList.add('warning');
@@ -159,9 +212,6 @@ export function handleStreamingChunk(envelope) {
             }
         }
     }
-
-    const isDone = Boolean(envelope.isDone || meta.isDone || envelope.isFinal || meta.isFinal);
-    const isFinal = Boolean(envelope.isFinal || meta.isFinal);
 
     if (isDone) {
         if (chatState.streamUpdateTimeout) {
@@ -189,14 +239,14 @@ export function handleStreamingChunk(envelope) {
             if (activeMsgText) {
                 const finalContent = chatState.streamingBubble._accumulatedText || "";
                 const hasThoughtsContent = chatState.streamingBubble._accumulatedThoughts && chatState.streamingBubble._accumulatedThoughts.trim().length > 0;
-                
+
                 if (!finalContent.trim() && !hasThoughtsContent) {
                     chatState.streamingBubble.remove();
                 } else {
                     const isThoughtInsideBubble = thoughtContainer && bubble && bubble.contains(thoughtContainer);
                     const shouldShowBubble = (finalContent.trim().length > 0) || (isThoughtInsideBubble && hasThoughtsContent);
                     if (bubble) bubble.style.display = shouldShowBubble ? 'block' : 'none';
-                    
+
                     if (finalContent.trim()) {
                         completedTextToSpeak = finalContent.trim();
                         activeMsgText.innerHTML = markdownToHTML(finalContent);
@@ -229,26 +279,35 @@ export function handleStreamingChunk(envelope) {
 
         if (completedTextToSpeak) {
             appContext.triggerLive2DEmotion(toneToSpeak);
-            if (window.electronAPI?.synthesizeSpeech) {
-                window.electronAPI.synthesizeSpeech({ message: completedTextToSpeak, tone: toneToSpeak })
-                    .then(async (response) => {
+            (async () => {
+                try {
+                    const config = (typeof appContext.getConfig === 'function' ? appContext.getConfig() : null)
+                        || (window.electronAPI?.getConfig ? await window.electronAPI.getConfig() : null);
+
+                    if (config?.tts?.enabled === true && window.electronAPI?.synthesizeSpeech) {
+                        const response = await window.electronAPI.synthesizeSpeech({
+                            message: completedTextToSpeak,
+                            tone: toneToSpeak
+                        });
                         const audioSource = typeof response === 'string'
                             ? response
                             : (response?.success && response?.data ? response.data : (response?.audio || null));
                         if (audioSource) {
                             await playAudio(audioSource);
                         }
-                    })
-                    .catch((err) => {
-                        console.debug("[streamRenderer] Speech synthesis skipped or failed:", err.message);
-                    });
-            }
+                    }
+                } catch (err) {
+                    console.debug("[streamRenderer] Speech synthesis skipped or failed:", err.message);
+                }
+            })();
         }
 
         chatState.streamingBubble = null;
-        chatState.wrappingbubble = null;
+        if (!chatState.isProcessingQueue) {
+            chatState.wrappingbubble = null;
+        }
 
-        if (isFinal) {
+        if (isFinal || isDone) {
             setStreamingState(false);
         }
         updateTokenEstimate();

@@ -5,7 +5,127 @@ import { resolveTurnIndex } from './turnIndex.js';
 import { renderToolResultBubble } from './toolResultBubble.js';
 import { renderToolCallBubble } from './toolCallBubble.js';
 import { renderTextBubble } from './textBubble.js';
+import { getString } from '../../../appContext.js';
 
+/**
+ * Kết xuất bong bóng suy nghĩ (Thought Bubble) độc lập, có thể đóng/mở trực quan.
+ * @param {Record<string, any>} options
+ * @returns {HTMLElement|null}
+ */
+export function createThoughtBubble(options) {
+    const {
+        payload,
+        sender = 'bot',
+        turnIndex,
+        timestamp,
+        thoughts = '',
+        targetChatContainer,
+        targetSwarmContainer
+    } = options;
+
+    const thoughtText = thoughts || payload?.content || payload?.meta?.thoughts || '';
+
+    const bubbleEl = renderTextBubble({
+        payload: {
+            ...payload,
+            type: 'thought',
+            content: ''
+        },
+        sender,
+        turnIndex,
+        timestamp,
+        thoughts: thoughtText,
+        attachments: [],
+        targetChatContainer
+    });
+
+    if (bubbleEl) {
+        const thoughtContainer = bubbleEl.querySelector('.thought-container');
+        if (thoughtContainer) {
+            thoughtContainer.style.display = 'block';
+            const headerEl = thoughtContainer.querySelector('.thought-header');
+            if (headerEl && !headerEl.textContent?.trim()) {
+                headerEl.textContent = typeof getString === 'function' ? getString('thinkingProcess') : '🧠 TIẾN TRÌNH SUY NGHĨ';
+            }
+            const thoughtContent = thoughtContainer.querySelector('.thought-content');
+            if (thoughtContent && !thoughtContent.textContent?.trim() && thoughtText) {
+                thoughtContent.textContent = thoughtText;
+            }
+        }
+        const msgText = bubbleEl.querySelector('.message-text');
+        if (msgText) {
+            msgText.style.display = 'none';
+        }
+        const chatBubble = bubbleEl.querySelector('.chat-bubble');
+        if (chatBubble) {
+            chatBubble.style.display = 'block';
+        }
+    }
+
+    return bubbleEl;
+}
+
+/**
+ * Kết xuất bong bóng cảnh báo lỗi (Error Bubble) riêng biệt với khung viền màu đỏ.
+ * @param {Record<string, any>} options
+ * @returns {HTMLElement|null}
+ */
+export function renderErrorBubble(options) {
+    const {
+        payload,
+        sender = 'bot',
+        turnIndex,
+        timestamp,
+        targetChatContainer,
+        targetSwarmContainer
+    } = options;
+
+    const errorContent = payload?.content || payload?.message || 'Unknown error occurred.';
+
+    const errorPayload = {
+        ...payload,
+        type: 'error',
+        content: errorContent,
+        tone: 'serious',
+        meta: {
+            ...(payload?.meta || {}),
+            isError: true,
+            sender
+        }
+    };
+
+    const bubbleEl = renderTextBubble({
+        payload: errorPayload,
+        sender,
+        turnIndex,
+        timestamp,
+        thoughts: '',
+        attachments: [],
+        targetChatContainer
+    });
+
+    if (bubbleEl) {
+        bubbleEl.classList.add('error');
+        const chatBubble = bubbleEl.querySelector('.chat-bubble');
+        if (chatBubble) {
+            chatBubble.classList.add('error');
+            chatBubble.style.display = 'block';
+        }
+        const msgText = bubbleEl.querySelector('.message-text');
+        if (msgText) {
+            msgText.style.display = 'block';
+        }
+    }
+
+    return bubbleEl;
+}
+
+/**
+ * Điểm vào điều phối tạo bong bóng chat trên giao diện theo Envelope Pattern.
+ * @param {any} envelope
+ * @param  {...any} legacyArgs
+ * @returns {HTMLElement|null}
+ */
 export function addChatMessage(envelope, ...legacyArgs) {
     const payload = normalizePayload(envelope, ...legacyArgs);
     const targetChatContainer = UIElements.chatWindow || document.querySelector('.chat-window');
@@ -47,6 +167,27 @@ export function addChatMessage(envelope, ...legacyArgs) {
     const turnIndex = resolveTurnIndex(index, sender, targetChatContainer);
 
     switch (payload.type) {
+        case "thought":
+            return createThoughtBubble({
+                payload,
+                sender,
+                turnIndex,
+                timestamp,
+                thoughts: payload.content || thoughts,
+                targetChatContainer,
+                targetSwarmContainer
+            });
+
+        case "error":
+            return renderErrorBubble({
+                payload,
+                sender,
+                turnIndex,
+                timestamp,
+                targetChatContainer,
+                targetSwarmContainer
+            });
+
         case "tool_result":
             return renderToolResultBubble({
                 payload,
@@ -68,6 +209,27 @@ export function addChatMessage(envelope, ...legacyArgs) {
             });
 
         default:
+            if (payload.isThought || (payload.tone === 'thinking' && !payload.content && thoughts)) {
+                return createThoughtBubble({
+                    payload,
+                    sender,
+                    turnIndex,
+                    timestamp,
+                    thoughts: thoughts || payload.content,
+                    targetChatContainer,
+                    targetSwarmContainer
+                });
+            }
+            if (payload.meta?.isError) {
+                return renderErrorBubble({
+                    payload,
+                    sender,
+                    turnIndex,
+                    timestamp,
+                    targetChatContainer,
+                    targetSwarmContainer
+                });
+            }
             return renderTextBubble({
                 payload,
                 sender,

@@ -1,12 +1,19 @@
 import { chatState } from '../chatState.js';
 import { UIElements, markdownToHTML, addCopyButtons, addChatMessage } from '../../uiMng.js';
 import { appContext } from '../../../appContext.js';
+import { createThoughtBubble } from '../../ui/bubble/index.js';
 
 export async function updateTokenEstimate() {
-    const tokens = await window.electronAPI.getActiveSessionTokenCount();
-    const tokenCounter = document.getElementById('token-count');
-    if (tokenCounter) {
-        tokenCounter.textContent = `${tokens} tokens`;
+    if (window.electronAPI?.getActiveSessionTokenCount) {
+        try {
+            const tokens = await window.electronAPI.getActiveSessionTokenCount();
+            const tokenCounter = document.getElementById('token-count');
+            if (tokenCounter) {
+                tokenCounter.textContent = `${tokens} tokens`;
+            }
+        } catch (err) {
+            console.debug("[typeAndAudio] Failed to update token count:", err.message);
+        }
     }
 }
 
@@ -26,6 +33,13 @@ export function typeMessage(text, isFirstSegment) {
             });
         }
 
+        if (chatState.wrappingbubble) {
+            chatState.wrappingbubble.dataset.isPlaceholder = "false";
+            if (chatState.wrappingbubble._accumulatedText === undefined) {
+                chatState.wrappingbubble._accumulatedText = "";
+            }
+        }
+
         const activeMsgText = chatState.wrappingbubble?.querySelector('.message-text')
             || (chatState.wrappingbubble?.classList?.contains('message-text') ? chatState.wrappingbubble : null);
 
@@ -43,7 +57,7 @@ export function typeMessage(text, isFirstSegment) {
                 activeMsgText.style.display = 'block';
             }
         }
-        
+
         if (isFirstSegment) {
             chatState.wrappingbubble._accumulatedText = "";
             const thoughtContainer = chatState.wrappingbubble.querySelector('.thought-container');
@@ -51,7 +65,7 @@ export function typeMessage(text, isFirstSegment) {
                 thoughtContainer.classList.add('collapsed');
                 const thoughtContent = thoughtContainer.querySelector('.thought-content');
                 if (thoughtContent) {
-                    thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent);
+                    thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent || "");
                     addCopyButtons(thoughtContent);
                 }
             }
@@ -67,15 +81,20 @@ export function typeMessage(text, isFirstSegment) {
                 return;
             }
 
+            if (!chatState.wrappingbubble) {
+                resolve();
+                return;
+            }
+
             if (wordIndex < words.length) {
-                chatState.wrappingbubble._accumulatedText += words[wordIndex];
+                chatState.wrappingbubble._accumulatedText = (chatState.wrappingbubble._accumulatedText || "") + words[wordIndex];
                 wordIndex++;
-                
+
                 const currentWord = words[wordIndex - 1];
                 const isWhitespace = currentWord.trim() === "";
                 const now = Date.now();
                 const isLastWord = wordIndex === words.length;
-                
+
                 if (isLastWord || (now - lastRenderTime > 100)) {
                     activeMsgText.innerHTML = markdownToHTML(chatState.wrappingbubble._accumulatedText);
                     lastRenderTime = now;
@@ -83,7 +102,7 @@ export function typeMessage(text, isFirstSegment) {
                     activeMsgText.textContent = chatState.wrappingbubble._accumulatedText;
                     activeMsgText.style.whiteSpace = 'pre-wrap';
                 }
-                
+
                 const chatWindow = UIElements.chatWindow;
                 if (chatWindow) {
                     const isNearBottom = chatWindow.scrollHeight - chatWindow.scrollTop - chatWindow.clientHeight < 150;
@@ -91,12 +110,12 @@ export function typeMessage(text, isFirstSegment) {
                         chatWindow.scrollTop = chatWindow.scrollHeight;
                     }
                 }
-                
+
                 const wordDelay = isWhitespace ? whitespaceDelay : typeSpeed * multiplier;
                 setTimeout(type, wordDelay);
             } else {
                 activeMsgText.innerHTML = markdownToHTML(chatState.wrappingbubble._accumulatedText);
-                addCopyButtons(activeMsgText); 
+                addCopyButtons(activeMsgText);
                 resolve();
             }
         }
@@ -168,18 +187,53 @@ export async function processSegment(messageList) {
             continue;
         }
 
+        const isThought = seg.type === 'thought' || Boolean(seg.isThought) || (tone === 'thinking' && (!seg.type || seg.type === 'text'));
+        if (isThought) {
+            const thoughtText = typeof text === 'string' ? text.trim() : '';
+            if (thoughtText && thoughtText !== '...') {
+                if (!chatState.wrappingbubble) {
+                    chatState.wrappingbubble = addChatMessage({
+                        type: 'thought',
+                        content: thoughtText,
+                        tone: 'thinking',
+                        meta: { sender: 'bot', ...(seg.meta || {}), isThought: true }
+                    });
+                } else {
+                    let thoughtContainer = chatState.wrappingbubble.querySelector('.thought-container');
+                    if (thoughtContainer) {
+                        thoughtContainer.style.display = 'block';
+                        const thoughtContent = thoughtContainer.querySelector('.thought-content');
+                        if (thoughtContent) {
+                            thoughtContent.innerHTML = markdownToHTML(thoughtText);
+                            addCopyButtons(thoughtContent);
+                        }
+                    }
+                    const chatBubble = chatState.wrappingbubble.querySelector('.chat-bubble');
+                    if (chatBubble) {
+                        chatBubble.style.display = 'block';
+                    }
+                }
+            }
+            continue;
+        }
+
         if (text && text !== '...') {
             await typeMessage(text, isFirst);
             isFirst = false;
 
             try {
-                const response = await window.electronAPI.synthesizeSpeech({ message: text, tone });
-                const audioSource = typeof response === 'string'
-                    ? response
-                    : (response?.success && response?.data ? response.data : (response?.audio || null));
+                const config = (typeof appContext.getConfig === 'function' ? appContext.getConfig() : null)
+                    || (window.electronAPI?.getConfig ? await window.electronAPI.getConfig() : null);
 
-                if (audioSource) {
-                    await playAudio(audioSource);
+                if (config?.tts?.enabled === true && window.electronAPI?.synthesizeSpeech) {
+                    const response = await window.electronAPI.synthesizeSpeech({ message: text, tone });
+                    const audioSource = typeof response === 'string'
+                        ? response
+                        : (response?.success && response?.data ? response.data : (response?.audio || null));
+
+                    if (audioSource) {
+                        await playAudio(audioSource);
+                    }
                 }
             } catch (e) {
                 console.warn("Speech synthesis skipped or errored:", e);

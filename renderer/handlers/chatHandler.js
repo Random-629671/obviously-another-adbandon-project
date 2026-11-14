@@ -6,7 +6,8 @@ import { initDragAndDrop, handleFileAttachment, updateAttachmentPreview } from '
 import { setupInputListeners } from './chat/chatInputHandler.js';
 import { setupChatActions } from './chat/sessionNavigation.js';
 import { initHistory } from './historyHandler.js';
-import { UIElements, addChatMessage } from './uiMng.js';
+import { UIElements, addChatMessage, markdownToHTML, addCopyButtons } from './uiMng.js';
+import { updateTokenEstimate } from './chat/messageRenderer/typeAndAudio.js';
 
 export { loadSessionToChat };
 
@@ -15,7 +16,7 @@ export function clearChatQueue() {
 }
 
 /**
- * Xử lý thông báo lỗi từ Main Process gửi về UI.
+ * Xử lý thông báo lỗi từ Main Process gửi về UI, bảo toàn nội dung đã stream thành công.
  * @param {any} rawMessage
  * @param {Record<string, any>} [meta]
  */
@@ -28,14 +29,24 @@ function handleBotError(rawMessage, meta) {
 
     setStreamingState(false);
 
-    if (chatState.wrappingbubble) {
+    if (chatState.wrappingbubble && !chatState.isProcessingQueue) {
         // @ts-ignore
         chatState.wrappingbubble.remove();
         chatState.wrappingbubble = null;
     }
     if (chatState.streamingBubble) {
         // @ts-ignore
-        chatState.streamingBubble.remove();
+        const accumulatedText = chatState.streamingBubble._accumulatedText || '';
+        // @ts-ignore
+        const textNode = chatState.streamingBubble.querySelector('.message-text');
+        if (!accumulatedText.trim() && (!textNode || textNode.textContent.trim() === '...')) {
+            // @ts-ignore
+            chatState.streamingBubble.remove();
+        } else if (textNode && accumulatedText.trim()) {
+            textNode.innerHTML = markdownToHTML(accumulatedText);
+            addCopyButtons(textNode);
+            textNode.style.display = 'block';
+        }
         chatState.streamingBubble = null;
     }
 
@@ -57,6 +68,7 @@ function handleBotError(rawMessage, meta) {
  */
 function handlePlaceholderIndicator() {
     if (!chatState.wrappingbubble) {
+        // @ts-ignore
         chatState.wrappingbubble = addChatMessage({
             id: `wrap_${Date.now()}`,
             type: 'text',
@@ -107,6 +119,7 @@ function enqueueSegmentBatch(segments) {
             } finally {
                 chatState.isProcessingQueue = false;
                 setStreamingState(false);
+                updateTokenEstimate();
             }
         })();
     }
@@ -154,13 +167,11 @@ export async function initChat() {
             return;
         }
 
-        // Chấp nhận type 'bot', 'text', hoặc khi meta.sender là 'bot'
         const isBotTarget = type === 'bot' || type === 'text' || meta?.sender === 'bot';
         if (!isBotTarget) {
             return;
         }
 
-        // Xử lý sự không khớp session filename
         if (meta?.filename && activeFilename && meta.filename !== activeFilename) {
             console.warn(`[chatHandler] Nhận phản hồi cho phiên '${meta.filename}' trong khi giao diện đang mở '${activeFilename}'.`);
             const placeholderEl = /** @type {any} */ (chatState.wrappingbubble);
@@ -172,33 +183,69 @@ export async function initChat() {
             return;
         }
 
-        // Nhận diện placeholder indicator
         const isPlaceholder = (typeof message === 'string' && message === '...') || Boolean(meta?.isPlaceholder);
         if (isPlaceholder) {
             handlePlaceholderIndicator();
             return;
         }
 
-        // Nhận diện kết thúc luồng hoặc cờ isDone / isFinal
-        const hasDoneFlag = Boolean(meta?.isDone || meta?.isFinal || (typeof message === 'object' && message !== null && (message.isDone || message.isFinal || message.meta?.isDone || message.meta?.isFinal)));
-        const isStreamChunkBatch = Array.isArray(message) && message.length > 0 && Boolean(message[0]?.isChunk || message[0]?.meta?.isChunk);
-        const isSingleStreamChunk = typeof message === 'object' && message !== null && Boolean(message.isChunk || message.meta?.isChunk);
+        const env = Array.isArray(message) ? message[0] : message;
+
+        const hasDoneFlag = Boolean(
+            meta?.isDone ||
+            meta?.isFinal ||
+            env?.isDone ||
+            env?.isFinal ||
+            env?.meta?.isDone ||
+            env?.meta?.isFinal
+        );
+
+        const isStreamChunkBatch = Array.isArray(message) && message.length > 0 && message.some(m => Boolean(m?.isChunk || m?.meta?.isChunk));
+        const isSingleStreamChunk = typeof env === 'object' && env !== null && Boolean(env?.isChunk || env?.meta?.isChunk);
 
         if (isStreamChunkBatch) {
             handleStreamingChunks(message);
+            if (hasDoneFlag && !message.some(m => Boolean(m?.isDone || m?.meta?.isDone || m?.isFinal || m?.meta?.isFinal))) {
+                handleStreamingChunk({
+                    id: `chunk_done_${Date.now()}`,
+                    type: 'text',
+                    content: '',
+                    isDone: true,
+                    isFinal: Boolean(meta?.isFinal || env?.isFinal || env?.meta?.isFinal),
+                    meta: { ...(env?.meta || {}), ...(meta || {}), isDone: true, sender: 'bot' }
+                });
+            }
             return;
         }
 
-        if (isSingleStreamChunk || hasDoneFlag) {
-            const chunkPayload = (typeof message === 'object' && message !== null)
-                ? { ...message, meta: { ...(message.meta || {}), ...(meta || {}) } }
+        // Nếu là chunk stream thực sự HOẶC có luồng stream đang mở cần finalize
+        if (isSingleStreamChunk || (hasDoneFlag && chatState.streamingBubble)) {
+            const chunkPayload = (typeof env === 'object' && env !== null)
+                ? {
+                    ...env,
+                    isDone: hasDoneFlag ? true : Boolean(env.isDone),
+                    isFinal: Boolean(env.isFinal || meta?.isFinal || env?.meta?.isFinal),
+                    meta: {
+                        ...(env.meta || {}),
+                        ...(meta || {}),
+                        ...(hasDoneFlag ? { isDone: true } : {}),
+                        sender: 'bot'
+                    }
+                }
                 : {
                     id: `chunk_${Date.now()}`,
                     type: 'text',
                     content: typeof message === 'string' ? message : '',
-                    meta: { ...meta, sender: 'bot' }
+                    isDone: hasDoneFlag,
+                    isFinal: Boolean(meta?.isFinal),
+                    meta: { ...meta, ...(hasDoneFlag ? { isDone: true } : {}), sender: 'bot' }
                 };
             handleStreamingChunk(chunkPayload);
+            return;
+        }
+
+        // Nếu envelope chỉ mang cờ hoàn tất nhưng không có streamingBubble và hàng đợi đang xử lý
+        if (hasDoneFlag && (!env?.content || env?.content === '') && chatState.isProcessingQueue) {
             return;
         }
 
@@ -216,12 +263,11 @@ export async function initChat() {
         enqueueSegmentBatch(segmentBatch);
     });
 
-    // Tải danh sách lịch sử ban đầu
     if (UIElements.chatWindow) {
         UIElements.chatWindow.innerHTML = `<div style="text-align: center; margin: 20px; color: #b9bbbe;">${getString('loadingHistory')}</div>`;
     }
     await initHistory();
-    
+
     const firstItem = /** @type {HTMLElement|null} */ (document.querySelector('.sidebar-history-item'));
     if (firstItem) {
         firstItem.click();

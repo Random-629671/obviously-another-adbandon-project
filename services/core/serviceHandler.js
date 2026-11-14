@@ -5,6 +5,7 @@ const historyManager = require('../session/historyManager.js');
 const fileManager = require('../../utils/core/fileMng.js');
 const log = require('../../utils/core/logger.js');
 const path = require('path');
+const fs = require('fs');
 
 const activeRequestContexts = new Map();
 
@@ -16,7 +17,6 @@ async function sendMessage(message, isSystem = false) {
     let currentSession = stateFacade.getCurrentSession();
 
     if (targetFilename) {
-        // Kiểm tra tồn tại vật lý của tệp session trước khi thực thi
         const sessionData = await fileManager.readHistorySession(targetFilename);
         if (!sessionData) {
             const errorMsg = `Lỗi: Phiên làm việc '${targetFilename}' không tồn tại hoặc đã bị xóa.`;
@@ -25,7 +25,6 @@ async function sendMessage(message, isSystem = false) {
             throw new Error(errorMsg);
         }
 
-        // Nếu phiên yêu cầu khác với phiên đang nạp trong RAM, nạp đúng phiên
         if (!currentSession || currentSession.filename !== targetFilename) {
             log.info(`[ServiceHandler] Switching active session in RAM to target: ${targetFilename}`);
             const parts = targetFilename.replace('.json', '').split('_');
@@ -110,8 +109,27 @@ async function rerunTurn(filename, turnIndex) {
     });
 }
 
+/**
+ * Giải phóng tài nguyên và dọn dẹp các tệp nhật ký tạm thời khi ứng dụng thoát.
+ */
+async function cleanup() {
+    log.info("[ServiceHandler] Cleaning up service resources...");
+    activeRequestContexts.clear();
+
+    try {
+        const historyTmpPath = path.join(process.cwd(), 'tmp', 'history_tmp.txt');
+        if (fs.existsSync(historyTmpPath)) {
+            fs.unlinkSync(historyTmpPath);
+            log.info("[ServiceHandler] Successfully removed temporary log file: tmp/history_tmp.txt");
+        }
+    } catch (err) {
+        log.warn("[ServiceHandler] Failed to delete tmp/history_tmp.txt during cleanup:", err.message);
+    }
+}
+
 module.exports = {
     initializeService: stateFacade.initializeService,
+    cleanup,
     getApi: stateFacade.getApi,
     sendMessage,
     abortRequest,

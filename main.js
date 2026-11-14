@@ -6,7 +6,6 @@ let log;
 let registerIpcHandlers;
 
 let mainWindow = null;
-const isHeadless = process.argv.includes('--headless');
 
 function createWindow() {
     mainWindow = new BrowserWindow({
@@ -23,7 +22,7 @@ function createWindow() {
     });
 
     mainWindow.loadFile(path.join(__dirname, './ui/index.html'));
-    
+
     mainWindow.on('closed', function () {
         mainWindow = null;
     });
@@ -63,37 +62,20 @@ app.whenReady().then(async () => {
 
     try {
         await chatbotService.initializeService();
-        const startMessage = isHeadless 
-            ? "Bot is awake and ready in Headless CLI mode!" 
-            : "Bot is awake and ready in the UI!";
-        log.info(startMessage);
+        log.info("Bot is awake and ready in the UI!");
     } catch (error) {
         log.alert("CRITICAL: Failed to initialize chatbot service.", error);
         app.quit();
         return;
     }
 
-    if (!isHeadless) {
-        const window = createWindow();
-        log.initLogger(sendLogToUI);
-        chatbotService.registerUICallback(sendChatMessageToUI);
-        registerIpcHandlers(window);
-    } else {
-        log.initLogger((msg) => {
-            console.log(`[Headless Log] ${typeof msg === 'object' ? JSON.stringify(msg) : msg}`);
-        });
-        chatbotService.registerUICallback((senderOrEnvelope, message, meta) => {
-            console.log('[Headless Chat]', senderOrEnvelope, message, meta);
-        });
-        try {
-            registerIpcHandlers(null);
-        } catch (ipcErr) {
-            console.warn('[Headless] IPC handlers skipped or partial in headless mode:', ipcErr.message);
-        }
-    }
+    const window = createWindow();
+    log.initLogger(sendLogToUI);
+    chatbotService.registerUICallback(sendChatMessageToUI);
+    registerIpcHandlers(window);
 
     app.on('activate', function () {
-        if (!isHeadless && BrowserWindow.getAllWindows().length === 0) {
+        if (BrowserWindow.getAllWindows().length === 0) {
             createWindow();
         }
     });
@@ -104,7 +86,7 @@ let isCleanedUp = false;
 app.on('before-quit', async (e) => {
     if (!isCleanedUp) {
         e.preventDefault();
-        
+
         const localLog = log || console;
         if (typeof localLog.warn === 'function') {
             localLog.warn("Shutting down gracefully...");
@@ -163,7 +145,7 @@ app.on('before-quit', async (e) => {
 });
 
 app.on('window-all-closed', () => {
-    if (!isHeadless && process.platform !== 'darwin') {
+    if (process.platform !== 'darwin') {
         app.quit();
     }
 });
