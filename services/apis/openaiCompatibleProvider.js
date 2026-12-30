@@ -8,10 +8,10 @@ const { neuroResponseSchema, dailySummaryFallback, overallSummaryFallback } = re
 const { cleanAndParseJSON } = require('./shared/jsonRepair.js');
 const { parseSSE } = require('./shared/sseParser.js');
 const { combineSequentialTurnsForOpenAI } = require('./shared/openaiTurnFormatter.js');
-const { 
-    createProviderTurnResult, 
-    createTokenUsage, 
-    createNormalizedToolCall 
+const {
+    createProviderTurnResult,
+    createTokenUsage,
+    createNormalizedToolCall
 } = require('../../utils/core/contracts');
 
 class OpenAICompatibleProvider extends BaseProvider {
@@ -354,9 +354,9 @@ class OpenAICompatibleProvider extends BaseProvider {
             turnResult.raw = data;
             return turnResult;
         } catch (error) {
-            const isAborted = error.name === 'AbortError' || 
-                              controller.signal.aborted || 
-                              Boolean(safeOptions.isAborted) || 
+            const isAborted = error.name === 'AbortError' ||
+                              controller.signal.aborted ||
+                              Boolean(safeOptions.isAborted) ||
                               Boolean(safeOptions.requestContext?.isAborted);
 
             if (isAborted) {
@@ -372,17 +372,22 @@ class OpenAICompatibleProvider extends BaseProvider {
                 });
             }
 
-            const isSocketCrash = (error.name === 'TypeError' && (
-                (error.message && error.message.includes('terminated')) ||
-                (error.message && error.message.includes('fetch failed'))
-            )) || 
-            (error.message && (
-                error.message.includes('socket hang up') ||
-                error.message.includes('ECONNRESET') ||
-                error.message.includes('ETIMEDOUT')
-            )) ||
-            error.code === 'UND_ERR_SOCKET' ||
-            error.cause?.code === 'UND_ERR_SOCKET';
+            const errMsg = String(error?.message || '').toLowerCase();
+            const causeMsg = String(error?.cause?.message || '').toLowerCase();
+            const errCode = error?.code || error?.cause?.code || '';
+
+            const isSocketCrash =
+                errMsg.includes('terminated') ||
+                errMsg.includes('fetch failed') ||
+                errMsg.includes('socket hang up') ||
+                errMsg.includes('econnreset') ||
+                errMsg.includes('etimedout') ||
+                causeMsg.includes('terminated') ||
+                causeMsg.includes('socket hang up') ||
+                errCode === 'UND_ERR_SOCKET' ||
+                errCode === 'UND_ERR_BODY_TIMEOUT' ||
+                errCode === 'ECONNRESET' ||
+                errCode === 'ETIMEDOUT';
 
             if (isSocketCrash) {
                 log.alert(`[${this.providerName}] Socket crash / stream terminated:`, error);
@@ -394,26 +399,34 @@ class OpenAICompatibleProvider extends BaseProvider {
                         type: 'error',
                         content: crashErrorMessage,
                         tone: 'serious',
+                        isChunk: true,
                         isDone: true,
                         isFinal: true,
                         meta: {
+                            isChunk: true,
+                            isDone: true,
+                            isFinal: true,
                             isError: true,
                             sender: 'bot',
-                            errorCode: error.code || 'SOCKET_CRASH',
+                            errorCode: errCode || 'SOCKET_CRASH',
                             originalError: error.message
                         }
                     });
-
-                    return createProviderTurnResult({
-                        text: "",
-                        thoughts: "",
-                        tone: "serious",
-                        toolCalls: [],
-                        rawResponse: null,
-                        usage: createTokenUsage({}),
-                        finishReason: 'error'
-                    });
                 }
+
+                const crashResult = createProviderTurnResult({
+                    text: "",
+                    thoughts: "",
+                    tone: "serious",
+                    toolCalls: [],
+                    rawResponse: null,
+                    usage: createTokenUsage({}),
+                    finishReason: 'error'
+                });
+                crashResult.isError = true;
+                crashResult.errorMessage = crashErrorMessage;
+                crashResult.errorCode = errCode || 'SOCKET_CRASH';
+                return crashResult;
             }
 
             log.alert(`Error sending message to ${this.providerName}`, error);
@@ -540,8 +553,8 @@ class OpenAICompatibleProvider extends BaseProvider {
         return toolList.map(tool => {
             return {
                 type: "function",
-                function: { 
-                    name: tool.name, 
+                function: {
+                    name: tool.name,
                     description: tool.description,
                     parameters: tool.inputSchema || { type: "object", properties: {} }
                 }

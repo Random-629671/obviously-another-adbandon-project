@@ -75,7 +75,7 @@ async function runNormalModeStep({
             if (typeof chunk === 'object' && chunk !== null) {
                 if (chunk.type === 'error' || chunk.meta?.isError) {
                     fatalErrorEnvelope = chunk;
-                    streamBuffer.clear();
+                    streamBuffer.flush();
                     sendChatMessageToUI([chunk], {}, sessionScope);
                     return;
                 }
@@ -83,6 +83,17 @@ async function runNormalModeStep({
 
             if (typeof chunk === 'string') {
                 if (isThought) {
+                    const trimmedChunk = chunk.trim();
+                    if (stepThoughts.length > 0 && trimmedChunk.length > 0) {
+                        if (
+                            chunk === stepThoughts ||
+                            stepThoughts.trim() === trimmedChunk ||
+                            (trimmedChunk.length > 15 && stepThoughts.includes(trimmedChunk)) ||
+                            (trimmedChunk.length > 8 && stepThoughts.endsWith(chunk))
+                        ) {
+                            return;
+                        }
+                    }
                     stepThoughts += chunk;
                     streamBuffer.queueChunk(chunk, true);
                 } else {
@@ -101,13 +112,44 @@ async function runNormalModeStep({
 
     // Nếu phát hiện lỗi sập socket hoặc sự cố nghiêm trọng từ Provider
     if (fatalErrorEnvelope || result?.finishReason === 'error') {
-        streamBuffer.destroy({ flush: false });
-        const errorContent = fatalErrorEnvelope?.content || "Lỗi giao tiếp kết nối LLM Provider";
+        if (!fatalErrorEnvelope) {
+            streamBuffer.destroy({ flush: true });
+            const fallbackErrorContent = result?.errorMessage || "Lỗi giao tiếp kết nối LLM Provider";
+            const errorEnvelope = createEnvelope({
+                id: `err_${Date.now()}`,
+                type: 'error',
+                content: fallbackErrorContent,
+                tone: 'serious',
+                meta: {
+                    isChunk: true,
+                    isDone: true,
+                    isFinal: true,
+                    isError: true,
+                    sender: 'bot',
+                    agentName,
+                    agentKey,
+                    errorCode: result?.errorCode || 'PROVIDER_ERROR'
+                }
+            });
+            fatalErrorEnvelope = errorEnvelope;
+            sendChatMessageToUI([errorEnvelope], {}, sessionScope);
+        } else {
+            streamBuffer.destroy({ flush: false });
+        }
+
+        if (stepThoughts.trim()) {
+            await sessionScope.addTurn("model", stepThoughts.trim(), true, [], null, null, swarmMetadata);
+        }
+        if (stepText.trim()) {
+            await sessionScope.addTurn("model", stepText.trim(), false, [], null, null, swarmMetadata);
+        }
+
+        const errorContent = fatalErrorEnvelope?.content || result?.errorMessage || "Lỗi giao tiếp kết nối LLM Provider";
         await sessionScope.addTurn("model", errorContent, false, [], null, null, {
             ...(swarmMetadata || {}),
             isError: true
         });
-        return { shouldStop: true, stepText: "", stepThoughts: "", isError: true };
+        return { shouldStop: true, stepText, stepThoughts, isError: true };
     }
 
     streamBuffer.destroy({ flush: true });
@@ -123,8 +165,8 @@ async function runNormalModeStep({
     if (result && result.segments && !result.functionCalls && stepText.trim() === "" && stepThoughts.trim() === "") {
         const standardEnvelopes = result.segments.map(seg => {
             const isThought = Boolean(seg.tone === "thinking" || seg.isThought);
-            const resolvedTone = isThought 
-                ? "thinking" 
+            const resolvedTone = isThought
+                ? "thinking"
                 : (VALID_EMOTION_TONES.includes(seg.tone) ? seg.tone : "serious");
 
             return createEnvelope({
@@ -259,6 +301,30 @@ async function runNeuroModeStep({
         return { isAborted: true };
     }
 
+    if (result?.finishReason === 'error') {
+        const errorContent = result?.errorMessage || "Lỗi giao tiếp kết nối LLM Provider";
+        const errorEnvelope = createEnvelope({
+            id: `err_${Date.now()}`,
+            type: 'error',
+            content: errorContent,
+            tone: 'serious',
+            meta: {
+                isChunk: true,
+                isDone: true,
+                isFinal: true,
+                isError: true,
+                sender: 'bot',
+                errorCode: result?.errorCode || 'PROVIDER_ERROR'
+            }
+        });
+        sendChatMessageToUI([errorEnvelope], {}, sessionScope);
+        await sessionScope.addTurn("model", errorContent, false, [], null, null, {
+            ...(swarmMetadata || {}),
+            isError: true
+        });
+        return { shouldStop: true, isError: true };
+    }
+
     if (result && result.functionCalls && result.functionCalls.length > 0) {
         const precedingEnvelopes = [];
         if (result.precedingThoughts && result.precedingThoughts.trim()) {
@@ -348,16 +414,18 @@ async function runNeuroModeStep({
 
         const standardEnvelopes = filteredSegments.map(seg => {
             const isThought = Boolean(seg.tone === "thinking" || seg.isThought);
-            const resolvedTone = isThought 
-                ? "thinking" 
-                : (VALID_EMOTION_TONES.includes(seg.tone) ? seg.tone : "neutral");
+            const isErrSeg = Boolean(seg.tone === "error" || seg.isError);
+            const resolvedTone = isThought
+                ? "thinking"
+                : (isErrSeg ? "serious" : (VALID_EMOTION_TONES.includes(seg.tone) ? seg.tone : "neutral"));
 
             return createEnvelope({
-                type: isThought ? "thought" : "text",
+                type: isErrSeg ? "error" : (isThought ? "thought" : "text"),
                 content: seg.message || "",
                 tone: resolvedTone,
                 meta: {
-                    isError: Boolean(seg.tone === "error" || seg.isError),
+                    isError: isErrSeg,
+                    isThought,
                     delay: seg.delay
                 }
             });
@@ -422,6 +490,7 @@ async function runToolCallingLoop({
     let finalResponseText = "";
     let lastSegments = null;
     let lastUsageTokens = null;
+    let hasFatalError = false;
 
     const initialPrompt = typeof getPromptTurns === 'function' ? getPromptTurns(0) : getPromptTurns;
     let workingTurns = Array.isArray(initialPrompt) ? [...initialPrompt] : (initialPrompt ? [initialPrompt] : []);
@@ -481,6 +550,9 @@ async function runToolCallingLoop({
             if (stepResult?.stepThoughts) {
                 fullAccumulatedThoughts += stepResult.stepThoughts;
             }
+            if (stepResult?.isError) {
+                hasFatalError = true;
+            }
 
             if (stepResult?.shouldStop) {
                 finalResponseText = stepResult.stepText || lastStepText;
@@ -513,6 +585,7 @@ async function runToolCallingLoop({
 
             if (stepResult?.lastSegments) lastSegments = stepResult.lastSegments;
             if (stepResult?.lastUsageTokens) lastUsageTokens = stepResult.lastUsageTokens;
+            if (stepResult?.isError) hasFatalError = true;
 
             if (stepResult?.shouldStop) {
                 continueLoop = false;
@@ -548,7 +621,7 @@ async function runToolCallingLoop({
                 }
             })
         ], {}, sessionScope);
-    } else {
+    } else if (!hasFatalError) {
         sendChatMessageToUI([
             createEnvelope({
                 type: 'text',

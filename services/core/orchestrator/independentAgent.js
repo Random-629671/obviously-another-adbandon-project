@@ -20,7 +20,7 @@ async function executeIndependentAgent({
     const agentSystemPrompt = await agentManager.getAgentSystemPrompt(agentName);
 
     const turns = sessionScope.getTurns();
-    
+
     let promptIndex = turns.length - 1;
     for (let i = turns.length - 1; i >= 0; i--) {
         if (turns[i].role === "user") {
@@ -42,7 +42,7 @@ async function executeIndependentAgent({
             sessionScope,
             api,
             sendChatMessageToUI,
-            getPromptTurns: () => [promptTurn],
+            getPromptTurns: (loopIndex = 0) => (loopIndex === 0 ? [promptTurn] : null),
             historyTurns,
             maxLoops: 5,
             chatMode: "normal",
@@ -55,14 +55,14 @@ async function executeIndependentAgent({
         log.alert(`[Orchestrator] Lỗi thực thi đặc vụ độc lập ${agentName}:`, err);
         const errTemplate = projectStringHandler.getString('agentError') || "⚠️ **[Agent Error]** {0}";
         const errText = errTemplate.replace('{0}', err.message || '');
-        
+
         sendChatMessageToUI([
             createErrorSegment({
                 message: errText,
                 meta: { agentName, totalTurns: sessionScope.getTurns().length }
             })
         ], {}, sessionScope);
-        
+
         throw err;
     }
 }

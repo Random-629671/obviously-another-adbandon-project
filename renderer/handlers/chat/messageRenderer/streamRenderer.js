@@ -46,6 +46,7 @@ export function requestStreamRender() {
                 const thoughtContent = thoughtContainer.querySelector('.thought-content');
                 if (thoughtContent) {
                     thoughtContent.innerHTML = markdownToHTML(chatState.streamingBubble._accumulatedThoughts);
+                    thoughtContent.dataset.renderedMarkdown = "true";
                 }
             }
         }
@@ -87,7 +88,7 @@ export function handleStreamingChunk(envelope) {
         const isPlaceholder = chatState.wrappingbubble.dataset?.isPlaceholder === "true";
         const textNode = chatState.wrappingbubble.querySelector('.message-text');
         const hasNoText = !textNode || textNode.textContent.trim() === '...';
-        if (isPlaceholder && hasNoText && !isDone && content && content !== "...") {
+        if (isPlaceholder && hasNoText && ((!isDone && content && content !== "...") || type === "error" || meta.isError)) {
             chatState.wrappingbubble.remove();
             chatState.wrappingbubble = null;
         }
@@ -104,6 +105,76 @@ export function handleStreamingChunk(envelope) {
 
     if (type === "tool_call" || type === "tool_result") {
         addChatMessage(envelope);
+        return;
+    }
+
+    if (type === "error" || meta.isError) {
+        if (chatState.streamUpdateTimeout) {
+            clearTimeout(chatState.streamUpdateTimeout);
+            chatState.streamUpdateTimeout = null;
+        }
+
+        if (chatState.streamingBubble) {
+            const bubble = chatState.streamingBubble.querySelector('.chat-bubble');
+            const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
+            const thoughtContainer = chatState.streamingBubble.querySelector('.thought-container');
+
+            const typingCursor = chatState.streamingBubble.querySelector('.typing-cursor');
+            if (typingCursor) {
+                typingCursor.classList.remove('typing-cursor');
+            }
+            chatState.streamingBubble.classList.remove('typing-cursor');
+
+            const finalContent = chatState.streamingBubble._accumulatedText || "";
+            const finalThoughts = chatState.streamingBubble._accumulatedThoughts || "";
+            const hasThoughtsContent = finalThoughts.trim().length > 0;
+
+            if (!finalContent.trim() && !hasThoughtsContent) {
+                chatState.streamingBubble.remove();
+            } else {
+                const isThoughtInsideBubble = thoughtContainer && bubble && bubble.contains(thoughtContainer);
+                const shouldShowBubble = (finalContent.trim().length > 0) || (isThoughtInsideBubble && hasThoughtsContent);
+                if (bubble) {
+                    bubble.style.display = shouldShowBubble ? 'block' : 'none';
+                }
+
+                if (activeMsgText) {
+                    if (finalContent.trim()) {
+                        activeMsgText.innerHTML = markdownToHTML(finalContent);
+                        addCopyButtons(activeMsgText);
+                        activeMsgText.style.display = 'block';
+                    } else {
+                        activeMsgText.style.display = 'none';
+                    }
+                }
+
+                if (thoughtContainer && hasThoughtsContent) {
+                    thoughtContainer.style.display = 'block';
+                    thoughtContainer.classList.add('collapsed');
+                    const thoughtContent = thoughtContainer.querySelector('.thought-content');
+                    if (thoughtContent) {
+                        thoughtContent.innerHTML = markdownToHTML(finalThoughts);
+                        addCopyButtons(thoughtContent);
+                        thoughtContent.dataset.renderedMarkdown = "true";
+                    }
+                }
+            }
+            chatState.streamingBubble = null;
+        }
+
+        addChatMessage({
+            id: envelope.id || `err_${Date.now()}`,
+            type: 'error',
+            content: content || 'Unknown error occurred.',
+            tone: 'serious',
+            meta: {
+                ...meta,
+                isError: true,
+                sender: 'bot'
+            }
+        });
+        setStreamingState(false);
+        updateTokenEstimate();
         return;
     }
 
@@ -160,44 +231,16 @@ export function handleStreamingChunk(envelope) {
                     requestStreamRender();
                     return;
                 }
-                if (currentThoughts.endsWith(content) || (trimmedContent.length > 15 && currentThoughts.includes(trimmedContent))) {
+                if (
+                    (trimmedContent.length > 8 && currentThoughts.endsWith(content)) ||
+                    (trimmedContent.length > 15 && currentThoughts.includes(trimmedContent))
+                ) {
                     return;
                 }
             }
 
             chatState.streamingBubble._accumulatedThoughts += content;
             requestStreamRender();
-        } else if (type === "error" || meta.isError) {
-            if (chatState.streamingBubble) {
-                const finalContent = chatState.streamingBubble._accumulatedText || "";
-                const hasThoughtsContent = chatState.streamingBubble._accumulatedThoughts && chatState.streamingBubble._accumulatedThoughts.trim().length > 0;
-
-                if (!finalContent.trim() && !hasThoughtsContent) {
-                    chatState.streamingBubble.remove();
-                } else {
-                    const activeMsgText = chatState.streamingBubble.querySelector('.message-text');
-                    if (activeMsgText && finalContent.trim()) {
-                        activeMsgText.innerHTML = markdownToHTML(finalContent);
-                        addCopyButtons(activeMsgText);
-                        activeMsgText.style.display = 'block';
-                    }
-                }
-                chatState.streamingBubble = null;
-            }
-
-            addChatMessage({
-                id: envelope.id || `err_${Date.now()}`,
-                type: 'error',
-                content: content,
-                tone: 'serious',
-                meta: {
-                    ...meta,
-                    isError: true,
-                    sender: 'bot'
-                }
-            });
-            setStreamingState(false);
-            return;
         } else {
             if (chatState.streamingBubble) {
                 if (envelope.tone === "serious") {
@@ -270,6 +313,7 @@ export function handleStreamingChunk(envelope) {
                     if (thoughtContent) {
                         thoughtContent.innerHTML = markdownToHTML(chatState.streamingBubble._accumulatedThoughts);
                         addCopyButtons(thoughtContent);
+                        thoughtContent.dataset.renderedMarkdown = "true";
                     }
                 } else {
                     thoughtContainer.style.display = 'none';

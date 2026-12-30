@@ -191,6 +191,28 @@ export async function initChat() {
 
         const env = Array.isArray(message) ? message[0] : message;
 
+        const isErrorEnvelope = Boolean(
+            env &&
+            typeof env === 'object' &&
+            (env.type === 'error' || env.meta?.isError)
+        );
+
+        if (isErrorEnvelope) {
+            handleStreamingChunk({
+                ...env,
+                type: 'error',
+                isDone: true,
+                isFinal: true,
+                meta: {
+                    ...(env.meta || {}),
+                    ...(meta || {}),
+                    isError: true,
+                    sender: 'bot'
+                }
+            });
+            return;
+        }
+
         const hasDoneFlag = Boolean(
             meta?.isDone ||
             meta?.isFinal ||

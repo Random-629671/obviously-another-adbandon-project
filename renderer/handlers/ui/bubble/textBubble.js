@@ -9,8 +9,13 @@ export function renderTextBubble({ payload, sender, turnIndex, timestamp, though
         messageTypeClass = (payload.type === "text" && payload.meta?.isError) ? "error" : payload.type;
     }
 
-    const hasTextContent = typeof payload.content === 'string' && payload.content.trim().length > 0 && payload.content.trim() !== '...' && payload.content.trim() !== '[Calling tool...]';
-    const hasThoughts = (payload.type === "thought" && typeof payload.content === 'string' && payload.content.trim().length > 0) || (thoughts && thoughts.trim().length > 0);
+    const hasTextContent = payload.type !== "thought"
+        && typeof payload.content === 'string'
+        && payload.content.trim().length > 0
+        && payload.content.trim() !== '...'
+        && payload.content.trim() !== '[Calling tool...]';
+    const hasThoughts = (payload.type === "thought" && ((typeof payload.content === 'string' && payload.content.trim().length > 0) || (thoughts && thoughts.trim().length > 0)))
+        || (thoughts && thoughts.trim().length > 0);
 
     const tmplMsg = document.getElementById('tmpl-chat-message');
     const cloneMsg = tmplMsg ? tmplMsg.content.cloneNode(true) : null;
@@ -38,7 +43,7 @@ export function renderTextBubble({ payload, sender, turnIndex, timestamp, though
     if (thoughtContainer) {
         const headerEl = thoughtContainer.querySelector('.thought-header');
         if (headerEl) {
-            headerEl.textContent = getString('thinkingProcess') || 'THINKING PROCESS';
+            headerEl.textContent = getString('thinkingProcess') || '🧠 TIẾN TRÌNH SUY NGHĨ';
         }
 
         thoughtContainer.addEventListener('click', (e) => {
@@ -46,7 +51,7 @@ export function renderTextBubble({ payload, sender, turnIndex, timestamp, though
             thoughtContainer.classList.toggle('collapsed');
         });
 
-        const displayedThoughts = payload.type === "thought" ? payload.content : thoughts;
+        const displayedThoughts = payload.type === "thought" ? (payload.content || thoughts) : thoughts;
         const hasThoughtsContent = typeof displayedThoughts === 'string' && displayedThoughts.trim().length > 0;
 
         if (hasThoughtsContent && sender === 'bot') {
@@ -58,6 +63,7 @@ export function renderTextBubble({ payload, sender, turnIndex, timestamp, though
             if (thoughtContent) {
                 thoughtContent.innerHTML = markdownToHTML(displayedThoughts);
                 addCopyButtons(thoughtContent);
+                thoughtContent.dataset.renderedMarkdown = "true";
             }
         } else {
             thoughtContainer.style.display = 'none';

@@ -1,7 +1,7 @@
 import { chatState } from '../chatState.js';
 import { UIElements, markdownToHTML, addCopyButtons, addChatMessage } from '../../uiMng.js';
-import { appContext } from '../../../appContext.js';
-import { createThoughtBubble } from '../../ui/bubble/index.js';
+import { appContext, getString } from '../../../appContext.js';
+import { createThoughtBubble, renderErrorBubble } from '../../ui/bubble/index.js';
 
 export async function updateTokenEstimate() {
     if (window.electronAPI?.getActiveSessionTokenCount) {
@@ -64,9 +64,13 @@ export function typeMessage(text, isFirstSegment) {
             if (thoughtContainer && !thoughtContainer.classList.contains('collapsed')) {
                 thoughtContainer.classList.add('collapsed');
                 const thoughtContent = thoughtContainer.querySelector('.thought-content');
-                if (thoughtContent) {
-                    thoughtContent.innerHTML = markdownToHTML(thoughtContent.textContent || "");
-                    addCopyButtons(thoughtContent);
+                if (thoughtContent && !thoughtContent.dataset.renderedMarkdown) {
+                    const rawThoughts = chatState.wrappingbubble._accumulatedThoughts || thoughtContent.textContent || "";
+                    if (rawThoughts.trim()) {
+                        thoughtContent.innerHTML = markdownToHTML(rawThoughts);
+                        addCopyButtons(thoughtContent);
+                        thoughtContent.dataset.renderedMarkdown = "true";
+                    }
                 }
             }
         }
@@ -167,6 +171,27 @@ export async function processSegment(messageList) {
     const segments = Array.isArray(messageList) ? messageList : [messageList];
     let isFirst = true;
 
+    if (chatState.wrappingbubble?.dataset?.isPlaceholder === "true") {
+        const hasRealContent = segments.some(seg => {
+            if (!seg || typeof seg !== 'object') return false;
+            const c = seg.content !== undefined ? seg.content : seg.message;
+            return seg.type === 'error'
+                || Boolean(seg.meta?.isError)
+                || seg.type === 'thought'
+                || Boolean(seg.isThought)
+                || Boolean(seg.meta?.isThought)
+                || seg.tone === 'thinking'
+                || seg.type === 'tool_call'
+                || seg.type === 'tool_result'
+                || seg.type === 'swarm_step'
+                || (typeof c === 'string' && c.trim() !== '' && c.trim() !== '...');
+        });
+        if (hasRealContent) {
+            chatState.wrappingbubble.remove();
+            chatState.wrappingbubble = null;
+        }
+    }
+
     for (const seg of segments) {
         if (!seg || typeof seg !== 'object') {
             continue;
@@ -187,30 +212,83 @@ export async function processSegment(messageList) {
             continue;
         }
 
-        const isThought = seg.type === 'thought' || Boolean(seg.isThought) || (tone === 'thinking' && (!seg.type || seg.type === 'text'));
+        const isErrorSeg = seg.type === 'error' || Boolean(seg.meta?.isError);
+        if (isErrorSeg) {
+            const errorText = typeof text === 'string' ? text.trim() : '';
+            if (errorText) {
+                chatState.wrappingbubble = null;
+                renderErrorBubble({
+                    payload: {
+                        id: seg.id || `err_${Date.now()}`,
+                        type: 'error',
+                        content: errorText,
+                        tone: 'serious',
+                        meta: { ...(seg.meta || {}), isError: true, sender: 'bot' }
+                    },
+                    sender: 'bot',
+                    timestamp: seg.meta?.timestamp || Date.now()
+                });
+            }
+            continue;
+        }
+
+        const isThought = seg.type === 'thought'
+            || Boolean(seg.isThought)
+            || Boolean(seg.meta?.isThought)
+            || tone === 'thinking';
+
         if (isThought) {
             const thoughtText = typeof text === 'string' ? text.trim() : '';
             if (thoughtText && thoughtText !== '...') {
                 if (!chatState.wrappingbubble) {
-                    chatState.wrappingbubble = addChatMessage({
-                        type: 'thought',
-                        content: thoughtText,
-                        tone: 'thinking',
-                        meta: { sender: 'bot', ...(seg.meta || {}), isThought: true }
+                    chatState.wrappingbubble = createThoughtBubble({
+                        payload: {
+                            id: seg.id || `thought_${Date.now()}`,
+                            type: 'thought',
+                            content: thoughtText,
+                            tone: 'thinking',
+                            meta: { sender: 'bot', ...(seg.meta || {}), isThought: true }
+                        },
+                        sender: 'bot',
+                        timestamp: seg.meta?.timestamp || Date.now(),
+                        thoughts: thoughtText
                     });
+                    if (chatState.wrappingbubble) {
+                        chatState.wrappingbubble.dataset.isPlaceholder = "false";
+                        chatState.wrappingbubble._accumulatedThoughts = thoughtText;
+                    }
                 } else {
-                    let thoughtContainer = chatState.wrappingbubble.querySelector('.thought-container');
+                    const prevThoughts = chatState.wrappingbubble._accumulatedThoughts || "";
+                    const combinedThoughts = prevThoughts
+                        ? (prevThoughts.includes(thoughtText) ? prevThoughts : `${prevThoughts}\n\n${thoughtText}`)
+                        : thoughtText;
+                    chatState.wrappingbubble._accumulatedThoughts = combinedThoughts;
+
+                    const thoughtContainer = chatState.wrappingbubble.querySelector('.thought-container');
                     if (thoughtContainer) {
                         thoughtContainer.style.display = 'block';
+                        const headerEl = thoughtContainer.querySelector('.thought-header');
+                        if (headerEl && !headerEl.textContent?.trim()) {
+                            headerEl.textContent = getString('thinkingProcess') || '🧠 TIẾN TRÌNH SUY NGHĨ';
+                        }
                         const thoughtContent = thoughtContainer.querySelector('.thought-content');
                         if (thoughtContent) {
-                            thoughtContent.innerHTML = markdownToHTML(thoughtText);
+                            thoughtContent.innerHTML = markdownToHTML(combinedThoughts);
                             addCopyButtons(thoughtContent);
+                            thoughtContent.dataset.renderedMarkdown = "true";
                         }
                     }
                     const chatBubble = chatState.wrappingbubble.querySelector('.chat-bubble');
                     if (chatBubble) {
                         chatBubble.style.display = 'block';
+                    }
+                }
+
+                const chatWindow = UIElements.chatWindow;
+                if (chatWindow) {
+                    const isNearBottom = chatWindow.scrollHeight - chatWindow.scrollTop - chatWindow.clientHeight < 150;
+                    if (isNearBottom) {
+                        chatWindow.scrollTop = chatWindow.scrollHeight;
                     }
                 }
             }

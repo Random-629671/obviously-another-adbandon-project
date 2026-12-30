@@ -14,38 +14,41 @@ import { getString } from '../../../appContext.js';
  */
 export function createThoughtBubble(options) {
     const {
-        payload,
+        payload = {},
         sender = 'bot',
         turnIndex,
         timestamp,
         thoughts = '',
         targetChatContainer,
         targetSwarmContainer
-    } = options;
+    } = options || {};
 
+    const resolvedChatContainer = targetSwarmContainer || targetChatContainer || UIElements.chatWindow || document.querySelector('.chat-window');
+    const resolvedTurnIndex = resolveTurnIndex(turnIndex, sender, resolvedChatContainer);
     const thoughtText = thoughts || payload?.content || payload?.meta?.thoughts || '';
 
     const bubbleEl = renderTextBubble({
         payload: {
             ...payload,
             type: 'thought',
-            content: ''
+            content: thoughtText
         },
         sender,
-        turnIndex,
+        turnIndex: resolvedTurnIndex,
         timestamp,
         thoughts: thoughtText,
         attachments: [],
-        targetChatContainer
+        targetChatContainer: resolvedChatContainer
     });
 
     if (bubbleEl) {
+        bubbleEl._accumulatedThoughts = thoughtText;
         const thoughtContainer = bubbleEl.querySelector('.thought-container');
         if (thoughtContainer) {
             thoughtContainer.style.display = 'block';
             const headerEl = thoughtContainer.querySelector('.thought-header');
             if (headerEl && !headerEl.textContent?.trim()) {
-                headerEl.textContent = typeof getString === 'function' ? getString('thinkingProcess') : '🧠 TIẾN TRÌNH SUY NGHĨ';
+                headerEl.textContent = (typeof getString === 'function' ? getString('thinkingProcess') : '') || '🧠 TIẾN TRÌNH SUY NGHĨ';
             }
             const thoughtContent = thoughtContainer.querySelector('.thought-content');
             if (thoughtContent && !thoughtContent.textContent?.trim() && thoughtText) {
@@ -72,14 +75,16 @@ export function createThoughtBubble(options) {
  */
 export function renderErrorBubble(options) {
     const {
-        payload,
+        payload = {},
         sender = 'bot',
         turnIndex,
         timestamp,
         targetChatContainer,
         targetSwarmContainer
-    } = options;
+    } = options || {};
 
+    const resolvedChatContainer = targetSwarmContainer || targetChatContainer || UIElements.chatWindow || document.querySelector('.chat-window');
+    const resolvedTurnIndex = resolveTurnIndex(turnIndex, sender, resolvedChatContainer);
     const errorContent = payload?.content || payload?.message || 'Unknown error occurred.';
 
     const errorPayload = {
@@ -97,11 +102,11 @@ export function renderErrorBubble(options) {
     const bubbleEl = renderTextBubble({
         payload: errorPayload,
         sender,
-        turnIndex,
+        turnIndex: resolvedTurnIndex,
         timestamp,
         thoughts: '',
         attachments: [],
-        targetChatContainer
+        targetChatContainer: resolvedChatContainer
     });
 
     if (bubbleEl) {
@@ -209,13 +214,13 @@ export function addChatMessage(envelope, ...legacyArgs) {
             });
 
         default:
-            if (payload.isThought || (payload.tone === 'thinking' && !payload.content && thoughts)) {
+            if (payload.isThought || payload.meta?.isThought || payload.tone === 'thinking') {
                 return createThoughtBubble({
                     payload,
                     sender,
                     turnIndex,
                     timestamp,
-                    thoughts: thoughts || payload.content,
+                    thoughts: payload.content || thoughts,
                     targetChatContainer,
                     targetSwarmContainer
                 });
@@ -237,7 +242,7 @@ export function addChatMessage(envelope, ...legacyArgs) {
                 timestamp,
                 thoughts,
                 attachments,
-                targetChatContainer
+                targetChatContainer: targetSwarmContainer || targetChatContainer
             });
     }
 }
